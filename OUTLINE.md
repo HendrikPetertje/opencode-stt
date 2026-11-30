@@ -125,7 +125,13 @@ that could not insert, "Open a session first").
 
 1. `record` (key): idle -> `start()`; recording -> `finish("prompt")`. `submit` ->
    `finish("send")`. `cancel` kills sox and drops the audio.
-2. `start()`: needs a session route (else a toast, the one exception), `sox` and
+   **Home screen**: `state.viewSession()` returns the stand-in `HOME_KEY` (`"home"`) on the home route, so you can
+   dictate the first message of a chat. Recordings and cost go under `HOME_KEY`; normalize runs without a sessionID
+   (`generate.text`, an unpriced `+`); `submit` only inserts (there is no session to send to) and no tabs are shown
+   (the tab bar is session-only). `state.adoptPending()` (run by the ticker) moves them to the first new session that
+   appears in the route, when `session.get(id).time.created` is after the oldest and within 30 min of the newest
+   home recording. Untested in a running OpenCode.
+2. `start()`: needs a session or the home route (else a toast, the one exception), `sox` and
    `whisper-cli` on PATH, and the selected whisper model on disk; otherwise a
    failed `Recording` and no recording. Sets phase `recording`.
 3. The recorder (`engine/recorder.ts`) runs `sox <input> -t raw -r 16000 -c 1 -b 16

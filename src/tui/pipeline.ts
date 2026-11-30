@@ -15,7 +15,7 @@ import { downloadModel } from "./engine/download.ts";
 import { installedPath, modelDirs } from "./engine/model-files.ts";
 import { Recorder, removeOnExit, sweepStale } from "./engine/recorder.ts";
 import { transcribe } from "./engine/transcribe.ts";
-import type { State } from "./state.ts";
+import { HOME_KEY, type State } from "./state.ts";
 import type { Tabs } from "./tabs.ts";
 
 type Delivery = "prompt" | "send";
@@ -42,8 +42,8 @@ export function createPipeline(state: State, tabs: Tabs) {
     void state.addRecording(sessionID, { at, durationMs, ok: false, label, detail });
 
   const start = () => {
-    const sessionID = state.currentSession();
-    if (!sessionID) return toast("Open a session before using voice input", "warning");
+    const sessionID = state.viewSession();
+    if (!sessionID) return toast("Open a session or the home screen before using voice input", "warning");
     const missing = missingTool();
     if (missing) return failed(sessionID, Date.now(), 0, missing.label, missing.detail);
     const found = whisperModel();
@@ -76,7 +76,12 @@ export function createPipeline(state: State, tabs: Tabs) {
     setPhase("normalizing");
     try {
       const reply = (await state.rpc().normalize(
-        { sessionID, model: current.model, text: raw, title: context.data.session.get(sessionID)?.title },
+        {
+          sessionID: sessionID === HOME_KEY ? undefined : sessionID,
+          model: current.model,
+          text: raw,
+          title: sessionID === HOME_KEY ? undefined : context.data.session.get(sessionID)?.title,
+        },
         { location: state.location() },
       )) as NormalizeReply;
       if ("text" in reply) {
@@ -96,14 +101,16 @@ export function createPipeline(state: State, tabs: Tabs) {
    * still the same session; with alternatives, the tabs above the prompt let you swap them in.
    */
   const deliver = async (sessionID: string, options: readonly string[], how: Delivery): Promise<boolean> => {
-    if (how === "send") {
+    // The home screen has no session to send to yet: the text goes into the prompt, and Enter sends it.
+    if (how === "send" && sessionID !== HOME_KEY) {
       await context.client.session.prompt({ sessionID, text: options[0]! });
       return true;
     }
-    if (state.currentSession() !== sessionID) return false;
+    if (state.viewSession() !== sessionID) return false;
     const insertion = insertIntoComposer(context.renderer, options[0]!);
     if (!insertion) return false;
-    tabs.show(sessionID, insertion, options);
+    // The tab bar only exists in a session; on the home screen the alternatives stay in the recording's list.
+    if (sessionID !== HOME_KEY) tabs.show(sessionID, insertion, options);
     return true;
   };
 
@@ -168,12 +175,12 @@ export function createPipeline(state: State, tabs: Tabs) {
   const insertRecording = (sessionID: string, id: string): boolean => {
     const recording = state.recordingsFor(sessionID).find((item) => item.id === id);
     if (!recording?.ok || !recording.text) return false;
-    const insertion = state.currentSession() === sessionID ? insertIntoComposer(context.renderer, recording.text) : undefined;
+    const insertion = state.viewSession() === sessionID ? insertIntoComposer(context.renderer, recording.text) : undefined;
     if (!insertion) {
       toast("Put the cursor in the prompt first, then try again", "warning");
       return false;
     }
-    tabs.show(sessionID, insertion, [recording.text, ...(recording.alternatives ?? [])]);
+    if (sessionID !== HOME_KEY) tabs.show(sessionID, insertion, [recording.text, ...(recording.alternatives ?? [])]);
     state.markInserted(sessionID, id);
     return true;
   };

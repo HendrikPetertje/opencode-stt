@@ -30,7 +30,7 @@ const DD_WINDOW_MS = 700;
 export function RecordingsView(props: RecordingsViewProps) {
   const ctx = usePlugin();
   const { state, actions } = props;
-  const sessionID = () => props.sessionID ?? state.currentSession();
+  const sessionID = () => props.sessionID ?? state.viewSession();
   const list = () => state.recordingsFor(sessionID());
 
   // New recordings are prepended (newest first), so follow the selected one by id; the index is only the fallback

@@ -17,6 +17,13 @@ export type Variant = "info" | "success" | "warning" | "error";
 
 /** Sessions whose cost and recordings are remembered; the newest ones win. */
 const MAX_SESSIONS = 200;
+/**
+ * Stand-in session for recordings made on the home screen, before the chat exists. They are moved to the new session
+ * as soon as the route shows it (`adoptPending`).
+ */
+export const HOME_KEY = "home";
+/** A new session adopts the home recordings only when it was created within this long after the latest one. */
+const ADOPT_WINDOW_MS = 30 * 60_000;
 const CONFIG_RETRIES = 8;
 const TICK_MS = 140;
 /** The meter follows the voice up at once and falls back at this rate per update. */
@@ -59,7 +66,14 @@ export function createState(context: Context) {
     const route = context.ui.router.current();
     return route?.type === "session" ? route.sessionID : undefined;
   };
+  /** Like `currentSession`, but the home screen counts too: it has the stand-in session `HOME_KEY`. */
+  const viewSession = (): string | undefined => {
+    const route = context.ui.router.current();
+    if (route?.type === "session") return route.sessionID;
+    return route?.type === "home" ? HOME_KEY : undefined;
+  };
   const rootOf = (sessionID: string): string => {
+    if (sessionID === HOME_KEY) return HOME_KEY;
     try {
       return context.data.session.root(sessionID) || sessionID;
     } catch {
@@ -133,6 +147,54 @@ export function createState(context: Context) {
       if (draft.sessions[rootID]) draft.sessions[rootID] = withInserted(draft.sessions[rootID]!, id);
     });
 
+  // ---------------------------------------------------------------- home recordings
+
+  let adopting = false;
+  /**
+   * The first message of a chat can be dictated on the home screen. Once a new session shows up in the route, the
+   * recordings and cost made there move to it. A session that is older than the recordings is left alone.
+   */
+  const adoptPending = () => {
+    const sessionID = currentSession();
+    const pending = history.sessions[HOME_KEY];
+    if (adopting || !sessionID || !pending?.length) return;
+    const info = context.data.session.get(sessionID);
+    if (!info || info.parentID) return;
+    const oldest = pending[pending.length - 1]!.at;
+    const newest = pending[0]!.at;
+    if (info.time.created < oldest - 1000 || info.time.created - newest > ADOPT_WINDOW_MS) return;
+    adopting = true;
+    const rootID = rootOf(sessionID);
+    const cost = costs.sessions[HOME_KEY];
+    void Promise.all([
+      updateHistory((draft) => {
+        const moved = draft.sessions[HOME_KEY] ?? [];
+        const own = draft.sessions[rootID] ?? [];
+        delete draft.sessions[HOME_KEY];
+        delete draft.sessions[rootID];
+        draft.sessions[rootID] = [...own, ...moved];
+      }),
+      updateCosts((draft) => {
+        delete draft.sessions[HOME_KEY];
+        if (!cost) return;
+        const own = draft.sessions[rootID] ?? emptyCost();
+        delete draft.sessions[rootID];
+        draft.sessions[rootID] = {
+          usd: own.usd + cost.usd,
+          transcripts: own.transcripts + cost.transcripts,
+          calls: own.calls + cost.calls,
+          unpriced: own.unpriced + cost.unpriced,
+          input: own.input + cost.input,
+          output: own.output + cost.output,
+          cacheRead: own.cacheRead + cost.cacheRead,
+          cacheWrite: own.cacheWrite + cost.cacheWrite,
+        };
+      }),
+    ])
+      .catch((error) => logError("tui adopt", error))
+      .finally(() => void (adopting = false));
+  };
+
   // ---------------------------------------------------------------- config
 
   /** The server registers its RPC a moment after the TUI starts, so ask a few times. */
@@ -151,6 +213,7 @@ export function createState(context: Context) {
 
   const ticker = setInterval(() => {
     if (ui.phase !== "idle") setUi((draft) => void (draft.frame = (draft.frame + 1) % 600));
+    adoptPending();
   }, TICK_MS);
 
   return {
@@ -164,6 +227,7 @@ export function createState(context: Context) {
     rpc,
     location,
     currentSession,
+    viewSession,
     rootOf,
     toast,
     setPhase,

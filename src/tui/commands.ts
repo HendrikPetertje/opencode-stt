@@ -40,7 +40,7 @@ export function registerCommands(state: State, pipeline: Pipeline, open: (sessio
         bind: ui.options.keybind,
         palette: true,
         slash: { name: "stt" },
-        run: () => open(state.currentSession()),
+        run: () => open(state.viewSession()),
       },
     ],
     bindings: ["opencode-stt.record", "opencode-stt.submit", "opencode-stt.open"],

@@ -43,7 +43,7 @@ export function Modal(props: ModalProps) {
   const toggleView = () => {
     setView((current) => (current === "settings" ? "recordings" : "settings"));
   };
-  const sessionID = () => props.sessionID ?? state.currentSession();
+  const sessionID = () => props.sessionID ?? state.viewSession();
 
   ctx.keymap.layer(() => ({ mode: "global", priority: 10, commands: [{ bind: "c", run: toggleView }] }));
 

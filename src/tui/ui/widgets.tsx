@@ -62,7 +62,7 @@ export function Sidebar(props: WidgetProps) {
   const { state, actions } = props;
   const { ui, setUi } = state;
   // A new chat draws the sidebar before its session exists, and the slot does not pass the new ID; follow the route.
-  const sessionID = () => state.currentSession() ?? props.sessionID;
+  const sessionID = () => state.viewSession() ?? props.sessionID;
   onMount(() => setUi((draft) => void (draft.sidebars += 1)));
   onCleanup(() => setUi((draft) => void (draft.sidebars = Math.max(0, draft.sidebars - 1))));
 
@@ -109,7 +109,7 @@ export function Sidebar(props: WidgetProps) {
 export function RecordingStatus(props: WidgetProps) {
   const { state, actions } = props;
   const { ui } = state;
-  const sessionID = () => state.currentSession() ?? props.sessionID;
+  const sessionID = () => state.viewSession() ?? props.sessionID;
   const bar = () => meterBar(ui.level, METER_WIDTH);
   return (
     <Show when={ui.phase === "recording"}>
@@ -132,7 +132,7 @@ export function RecordingStatus(props: WidgetProps) {
 export function FooterIcon(props: WidgetProps) {
   const { state, actions } = props;
   const { ui } = state;
-  const sessionID = () => state.currentSession() ?? props.sessionID;
+  const sessionID = () => state.viewSession() ?? props.sessionID;
   const working = () => ui.phase === "transcribing" || ui.phase === "normalizing";
   return (
     <Show when={ui.sidebars === 0 && ui.phase !== "recording"}>
