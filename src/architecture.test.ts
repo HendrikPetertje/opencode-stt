@@ -77,7 +77,7 @@ describe("architecture", () => {
     expect(offenders(bad)).toEqual([]);
   });
 
-  test("the engine (sox, whisper-cli, curl) has no UI and does not know the rest of the TUI", () => {
+  test("the engine (sox, the sidecar, uv, curl) has no UI and does not know the rest of the TUI", () => {
     const bad = all.filter(
       (i) =>
         engine(i.from) &&
@@ -90,7 +90,7 @@ describe("architecture", () => {
   });
 
   test("components only draw: they never touch the engine's processes", () => {
-    const processes = ["src/tui/engine/recorder.ts", "src/tui/engine/transcribe.ts", "src/tui/engine/download.ts"];
+    const processes = ["src/tui/engine/recorder.ts", "src/tui/engine/live.ts", "src/tui/engine/runtime.ts"];
     const bad = all.filter((i) => ui(i.from) && (processes.includes(i.target ?? "") || /^node:child_process$/.test(i.spec)));
     expect(offenders(bad)).toEqual([]);
   });

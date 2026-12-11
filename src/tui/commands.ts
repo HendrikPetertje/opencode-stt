@@ -1,6 +1,8 @@
 import type { Pipeline } from "./pipeline.ts";
 import type { State } from "./state.ts";
 
+const ENTER_PRIORITY = 100;
+
 /** The key layer: record, send, cancel and open the settings. `bind` is the default; cli.json overrides it by id. */
 export function registerCommands(state: State, pipeline: Pipeline, open: (sessionID: string | undefined) => void): void {
   const { ui } = state;
@@ -9,7 +11,7 @@ export function registerCommands(state: State, pipeline: Pipeline, open: (sessio
     commands: [
       {
         id: "opencode-stt.record",
-        title: "Voice: record / stop and review",
+        title: "Voice: record / stop",
         group: "Voice",
         bind: ui.options.recordKeybind,
         palette: true,
@@ -44,5 +46,15 @@ export function registerCommands(state: State, pipeline: Pipeline, open: (sessio
       },
     ],
     bindings: ["opencode-stt.record", "opencode-stt.submit", "opencode-stt.open"],
+  }));
+
+  // Enter, only while recording (and when the setting is on), stops and sends like the submit key. In its own layer
+  // with a high priority so the prompt does not submit the half-finished text first; the rest of the time Enter is
+  // left alone.
+  state.context.keymap.layer(() => ({
+    mode: "global",
+    priority: ENTER_PRIORITY,
+    enabled: () => ui.phase === "recording" && state.settings().enterSends,
+    commands: [{ bind: "return", run: pipeline.submit }],
   }));
 }

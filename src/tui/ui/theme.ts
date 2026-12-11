@@ -2,11 +2,13 @@ import { RGBA } from "@opentui/core";
 
 export const ICON = {
   mic: "\uF130",
-  whisper: "\uF2DB",
+  speech: "\uF2DB",
   language: "\uF0AC",
-  normalize: "\uF0D0",
+  chunk: "\uF0C4",
+  review: "\uF0D0",
+  window: "\uF0CA",
   model: "\uF2DB",
-  trim: "\uF0C4",
+  enter: "\uF149",
   reset: "\uF0E2",
   insert: "\uF040",
   trash: "\uF1F8",

@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { ACTIONS, changed, defaults, PICKERS, ROWS, toggle } from "./settings.ts";
+import { ACTIONS, changed, defaults, PICKERS, ROWS, speechModelId, toggle, windowLabel } from "./settings.ts";
 import { parseOptions } from "./options.ts";
 
 describe("settings", () => {
   test("defaults follow the options", () => {
-    const settings = defaults(parseOptions({ model: "p/m", whisperModel: "small.en", normalize: false }));
-    expect(settings).toMatchObject({ model: "p/m", whisperModel: "small.en", normalize: false, mic: "", trimSilence: true });
+    const settings = defaults(parseOptions({ model: "p/m", speechModel: "sherpa-en-160", reviewWindow: 3, chunkMs: 160 }));
+    expect(settings).toMatchObject({ model: "p/m", speechModel: "sherpa-en-160", review: true, reviewWindow: 3, chunkMs: 160, mic: "" });
+  });
+
+  test("an empty speech model follows the platform", () => {
+    const settings = defaults(parseOptions(undefined));
+    expect(speechModelId(settings, "darwin", "arm64")).toBe("mlx-en-4bit");
+    expect(speechModelId(settings, "linux", "x64")).toBe("sherpa-en-560");
+    expect(speechModelId({ ...settings, speechModel: "sherpa-en-1120" }, "darwin", "arm64")).toBe("sherpa-en-1120");
   });
 
   test("every row is an action, a picker or a toggle", () => {
@@ -19,7 +26,7 @@ describe("settings", () => {
   test("changed lists what differs from the defaults", () => {
     const base = defaults(parseOptions({ model: "p/m" }));
     expect(changed(base, base)).toEqual([]);
-    expect(changed({ ...base, mic: "USB", normalize: false }, base).sort()).toEqual(["mic", "normalize"]);
+    expect(changed({ ...base, mic: "USB", review: false }, base).sort()).toEqual(["mic", "review"]);
     // a value set back to the default no longer counts
     expect(changed({ ...base, model: "p/m" }, base)).toEqual([]);
   });
@@ -31,7 +38,20 @@ describe("settings", () => {
 
   test("h and l set a toggle explicitly", () => {
     const base = defaults(parseOptions(undefined));
-    expect(toggle(base, "normalize", "left").normalize).toBe(false);
-    expect(toggle(base, "normalize", "right").normalize).toBe(true);
+    expect(toggle(base, "review", "left").review).toBe(false);
+    expect(toggle(base, "review", "right").review).toBe(true);
+  });
+
+  test("Enter sends is a toggle row", () => {
+    const base = defaults(parseOptions(undefined));
+    expect(base.enterSends).toBe(true);
+    expect(toggle(base, "enterSends", "toggle").enterSends).toBe(false);
+    expect(toggle(base, "enterSends", "left").enterSends).toBe(false);
+  });
+
+  test("window labels", () => {
+    expect(windowLabel(0)).toBe("all sentences");
+    expect(windowLabel(1)).toBe("last sentence");
+    expect(windowLabel(3)).toBe("last 3 sentences");
   });
 });

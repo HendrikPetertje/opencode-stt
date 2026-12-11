@@ -1,13 +1,13 @@
-/** The settings: pick and save the voice models, toggle normalization, reset. */
+/** The settings: pick and save the speech model and the reviewer, toggle the review, reset. */
 import { usePlugin } from "@opencode/plugin/tui";
 import { TextAttributes } from "@opentui/core";
 import { createSignal } from "solid-js";
+import { LANGUAGES } from "../../shared/languages.ts";
 import { modelById } from "../../shared/models.ts";
-import { ACTIONS, PICKERS, ROWS, toggle, type RowKey } from "../../shared/settings.ts";
-import { LANGUAGES } from "../../shared/whisper.ts";
+import { ACTIONS, PICKERS, ROWS, speechModelId, toggle, windowLabel, type RowKey } from "../../shared/settings.ts";
 import { missingTool } from "../engine/devices.ts";
 import { logFolderLabel, openLogFolder } from "../engine/log-folder.ts";
-import { installedPath } from "../engine/model-files.ts";
+import { modelPath, runtimeReady } from "../engine/installed.ts";
 import type { Pickers } from "../pickers.ts";
 import type { State } from "../state.ts";
 import { COLOR, ICON } from "./theme.ts";
@@ -19,22 +19,22 @@ export interface SettingsViewProps {
   reopen: () => void;
 }
 
-/** Normalizations are only priced when the normalizer is on the chat model's provider. */
+/** Reviews are only priced when the reviewer is on the chat model's provider. */
 function ModelMatch(props: { state: State }) {
   const message = () => {
     const { settings, context } = props.state;
     const current = context.ui.model.current();
-    const normalizer = settings().model;
-    const provider = normalizer.split("/")[0];
-    if (!settings().normalize) return { color: COLOR.muted, text: "Normalization is off: transcripts go in as whisper wrote them." };
-    if (!normalizer) return { color: COLOR.love, text: "No normalizer model: press space on Normalizer model to pick one." };
-    if (!current) return { color: COLOR.muted, text: "Keep the normalizer on the same provider as your chat model to get a price." };
+    const reviewer = settings().model;
+    const provider = reviewer.split("/")[0];
+    if (!settings().review) return { color: COLOR.muted, text: "Review is off: the text goes in as the speech model wrote it." };
+    if (!reviewer) return { color: COLOR.love, text: "No reviewer model: press space on Reviewer model to pick one." };
+    if (!current) return { color: COLOR.muted, text: "Keep the reviewer on the same provider as your chat model to get a price." };
     if (current.providerID === provider) {
-      return { color: COLOR.muted, text: `Normalizer and chat model (${current.providerID}/${current.modelID}) share a provider: transcripts are priced.` };
+      return { color: COLOR.muted, text: `Reviewer and chat model (${current.providerID}/${current.modelID}) share a provider: reviews are priced.` };
     }
     return {
       color: COLOR.gold,
-      text: `Normalizer (${provider}) and chat model (${current.providerID}) are on different providers: it works, but the cost shows as unpriced (+).`,
+      text: `Reviewer (${provider}) and chat model (${current.providerID}) are on different providers: it works, but the cost shows as unpriced (+).`,
     };
   };
   return <text fg={message().color as any}>{message().text}</text>;
@@ -48,7 +48,7 @@ export function SettingsView(props: SettingsViewProps) {
   let scroll: { scrollTo(position: number): void } | undefined;
 
   const flip = (key: RowKey, input: "toggle" | "left" | "right") => {
-    if (key === "normalize" || key === "trimSilence") save(key, toggle(settings(), key, input)[key]);
+    if (key === "review" || key === "enterSends") save(key, toggle(settings(), key, input)[key]);
   };
   const move = (delta: number) => {
     const next = Math.max(0, Math.min(ROWS.length - 1, row() + delta));
@@ -97,22 +97,26 @@ export function SettingsView(props: SettingsViewProps) {
   const display = (key: RowKey): { text: string; color: unknown } => {
     const current = settings();
     switch (key) {
-      case "whisperModel": {
-        if (ui.downloading) return { text: `downloading ${modelById(ui.downloading)?.label ?? ui.downloading}…`, color: COLOR.gold };
-        const model = modelById(current.whisperModel);
-        const installed = model ? installedPath(model, ui.options.modelsDir) !== undefined : false;
-        return { text: `${model?.label ?? current.whisperModel}${installed ? "" : " (not downloaded)"}`, color: installed ? COLOR.foam : COLOR.love };
+      case "speechModel": {
+        if (ui.busy) return { text: `installing ${ui.busy}…`, color: COLOR.gold };
+        const model = modelById(speechModelId(current, process.platform, process.arch));
+        const installed = model ? runtimeReady(model.engine) && modelPath(model, ui.options.modelsDir) !== undefined : false;
+        return { text: `${model?.label ?? current.speechModel}${installed ? "" : " (not installed)"}`, color: installed ? COLOR.foam : COLOR.love };
       }
       case "language":
         return { text: LANGUAGES[current.language] ?? current.language, color: COLOR.gold };
+      case "chunkMs":
+        return { text: `${current.chunkMs} ms`, color: COLOR.gold };
       case "mic":
         return { text: current.mic || "system default", color: current.mic ? COLOR.gold : COLOR.muted };
       case "model":
         return { text: current.model || "not set", color: current.model ? COLOR.gold : COLOR.love };
-      case "normalize":
-        return { text: current.normalize ? "on" : "off", color: current.normalize ? COLOR.foam : COLOR.muted };
-      case "trimSilence":
-        return { text: current.trimSilence ? "on" : "off", color: current.trimSilence ? COLOR.foam : COLOR.muted };
+      case "review":
+        return { text: current.review ? "on" : "off", color: current.review ? COLOR.foam : COLOR.muted };
+      case "enterSends":
+        return { text: current.enterSends ? "on" : "off", color: current.enterSends ? COLOR.foam : COLOR.muted };
+      case "reviewWindow":
+        return { text: windowLabel(current.reviewWindow), color: current.review ? COLOR.gold : COLOR.muted };
       case "reset": {
         const count = state.changedSettings().length;
         return { text: count === 0 ? "nothing changed" : `${count} changed from the defaults`, color: count === 0 ? COLOR.muted : COLOR.gold };

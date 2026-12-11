@@ -1,8 +1,8 @@
 /**
- * Cleans up whisper transcripts with a model from the user's own OpenCode providers.
+ * Reviews speech-to-text transcripts with a model from the user's own OpenCode providers.
  *
  * Preferred path: a transient `session.generate` on the user's session. Nothing is added to history and the call
- * reports tokens and cost. Two hooks swap in the normalizer model and replace the system prompt. The answer is only
+ * reports tokens and cost. Two hooks swap in the reviewer model and replace the system prompt. The answer is only
  * trusted when the `generate` hook saw this call's nonce.
  *
  * Fallback: `generate.text`, for sessions on another provider (`model.resolve` can't switch providers) and once the
@@ -11,13 +11,13 @@
 import type { CallUsage } from "../shared/cost.ts";
 import { parseModel } from "../shared/options.ts";
 import type { NormalizeInput, NormalizeReply } from "../shared/protocol.ts";
-import { questionPrompt, splitAnswer } from "../shared/prompt.ts";
+import { cleanAnswer, questionPrompt } from "../shared/prompt.ts";
 import { logError } from "../system/log.ts";
 
 const NORMALIZE_TIMEOUT_MS = 30_000;
 const TEXT_ATTEMPTS = 2;
-/** Room for the summary line, and for up to three versions of the text. */
-const MIN_TOKENS = 300;
+/** The answer is the sentences again; this is room to spare for them. */
+const MIN_TOKENS = 200;
 const TOKENS_PER_CHAR = 2;
 const MAX_TOKENS = 4096;
 
@@ -129,7 +129,8 @@ export async function createNormalizer(ctx: any, system: string): Promise<Normal
     if (!raw) return { error: "Nothing to normalize" };
     if (!model) return { error: "No normalizer model set" };
     const sessionID = typeof input.sessionID === "string" ? input.sessionID : undefined;
-    const question = questionPrompt(raw, typeof input.title === "string" ? input.title : undefined);
+    const context = typeof input.context === "string" ? input.context : undefined;
+    const question = questionPrompt(raw, context, typeof input.title === "string" ? input.title : undefined);
     const maxTokens = Math.min(MAX_TOKENS, MIN_TOKENS + raw.length * TOKENS_PER_CHAR);
 
     let result: { text: string; usage?: CallUsage } | "unavailable" | undefined = "unavailable";
@@ -138,9 +139,9 @@ export async function createNormalizer(ctx: any, system: string): Promise<Normal
     }
     if (result === "unavailable") result = await viaText(model, question);
     if (!result) return { error: "The normalizer model did not answer" };
-    const { text, alternatives, summary } = splitAnswer(result.text);
-    if (!text) return { error: "The normalizer model returned nothing" };
-    return { text, alternatives, summary, usage: result.usage ?? null };
+    const text = cleanAnswer(result.text);
+    if (!text) return { error: "The reviewer model returned nothing" };
+    return { text, usage: result.usage ?? null };
   };
 
   const resolveHook = await ctx.session.hook("experimental.model.resolve", (event: any) => {

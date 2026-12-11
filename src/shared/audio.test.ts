@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BYTES_PER_SECOND, levelOf, ONSET_RMS, outputArgs, parsePactlSources, pcmRms, recordArgs, seconds, trimOffset, wavBytes } from "./audio.ts";
+import { BYTES_PER_SECOND, levelOf, outputArgs, parsePactlSources, pcmRms, recordArgs, seconds } from "./audio.ts";
 
 const pcm = (...samples: number[]) => {
   const bytes = new Uint8Array(samples.length * 2);
@@ -57,41 +57,8 @@ describe("levels", () => {
   });
 });
 
-describe("trimming leading silence", () => {
-  const quiet = { bytes: 100, rms: ONSET_RMS / 10 };
-  const loud = { bytes: 100, rms: ONSET_RMS * 4 };
-
-  test("starts one chunk before the first loud one", () => {
-    expect(trimOffset([quiet, quiet, quiet, loud, quiet])).toBe(200);
-  });
-
-  test("keeps a lead-in when speech starts at once", () => {
-    expect(trimOffset([loud, quiet])).toBe(0);
-    expect(trimOffset([quiet, loud])).toBe(0);
-  });
-
-  test("a recording that is quiet throughout is kept whole", () => {
-    expect(trimOffset([quiet, quiet, quiet])).toBe(0);
-    expect(trimOffset([])).toBe(0);
-  });
-});
-
-describe("wav", () => {
-  test("header and length", () => {
-    const wav = wavBytes(pcm(1, 2, 3));
-    const view = new DataView(wav.buffer);
-    expect(wav.length).toBe(44 + 6);
-    expect(String.fromCharCode(...wav.slice(0, 4))).toBe("RIFF");
-    expect(String.fromCharCode(...wav.slice(8, 12))).toBe("WAVE");
-    expect(view.getUint32(4, true)).toBe(36 + 6);
-    expect(view.getUint32(24, true)).toBe(16000);
-    expect(view.getUint16(22, true)).toBe(1);
-    expect(view.getUint16(34, true)).toBe(16);
-    expect(view.getUint32(40, true)).toBe(6);
-    expect(view.getInt16(44 + 4, true)).toBe(3);
-  });
-
-  test("seconds", () => {
+describe("seconds", () => {
+  test("bytes to seconds", () => {
     expect(seconds(BYTES_PER_SECOND * 3)).toBe(3);
     expect(seconds(BYTES_PER_SECOND / 2)).toBe(0.5);
   });

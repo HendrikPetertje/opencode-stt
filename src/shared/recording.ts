@@ -6,15 +6,13 @@ export interface Recording {
   /** How long was recorded. */
   durationMs: number;
   ok: boolean;
-  /** Success: one or two words naming the topic, or "success". Failure: a short reason ("too short"). */
+  /** Success: `success`, or `raw text` when the review failed. Failure: a short reason ("too short"). */
   label: string;
   /** Failure: the full error. */
   detail?: string;
-  /** Success: the final text (cleaned when the normalizer ran). */
+  /** Success: the final text (reviewed when the review ran). */
   text?: string;
-  /** Success: other plausible versions of `text`, shown as tabs above the prompt after inserting. */
-  alternatives?: string[];
-  /** Success: whisper's raw text, when it differs from `text`. */
+  /** Success: the speech model's own text, when it differs from `text`. */
   raw?: string;
   /** The text went into the prompt (or was sent). */
   inserted?: boolean;
@@ -26,7 +24,8 @@ export const REASON = {
   noAudio: "no audio",
   noSpeech: "no speech",
   noModel: "no model",
-  whisper: "whisper failed",
+  noEngine: "not installed",
+  engine: "engine failed",
   mic: "mic error",
   error: "error",
 } as const;

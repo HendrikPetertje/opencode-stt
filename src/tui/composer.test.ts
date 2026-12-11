@@ -95,6 +95,24 @@ describe("insertIntoComposer", () => {
     expect(insertion.intact()).toBe(false);
   });
 
+  test("remove takes the text and its separator out again", () => {
+    const input = new FakeInput("before after", 6);
+    const insertion = insertIntoComposer(renderer(input), "middle")!;
+    insertion.replace("centre");
+    expect(insertion.remove()).toBe(true);
+    expect(input.plainText).toBe("before after");
+    expect(input.cursorOffset).toBe(6);
+    expect(insertion.intact()).toBe(true);
+  });
+
+  test("remove leaves an edited prompt alone", () => {
+    const input = new FakeInput();
+    const insertion = insertIntoComposer(renderer(input), "hello")!;
+    input.plainText += "!";
+    expect(insertion.remove()).toBe(false);
+    expect(input.plainText).toBe("hello!");
+  });
+
   test("an input without setText still accepts the insertion but cannot swap", () => {
     const input: any = { plainText: "", insertText(text: string) { this.plainText += text; } };
     const insertion = insertIntoComposer(renderer(input), "hello")!;

@@ -1,6 +1,6 @@
 /**
- * opencode-stt, server part: serves the plugin options to the TUI over RPC and cleans up transcripts with a model
- * from the user's own OpenCode providers (src/server/normalizer.ts). Recording and whisper run in the TUI.
+ * opencode-stt, server part: serves the plugin options to the TUI over RPC and reviews transcripts with a model
+ * from the user's own OpenCode providers (src/server/normalizer.ts). Recording and speech-to-text run in the TUI.
  *
  *   { "package": "./configured-plugins/opencode-stt", "options": { "model": "github-copilot/claude-haiku-5.5" } }
  *

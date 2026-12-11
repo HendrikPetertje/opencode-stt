@@ -42,14 +42,14 @@ function LiveRow(props: { state: State }) {
         fallback={
           <box flexDirection="row">
             <text fg={COLOR.gold as any}>{`${spin()} `}</text>
-            <text fg={COLOR.muted as any}>{ui.phase === "transcribing" ? "transcribing…" : "cleaning up…"}</text>
+            <text fg={COLOR.muted as any}>{ui.phase === "transcribing" ? "finishing…" : "reviewing…"}</text>
           </box>
         }
       >
         <box flexDirection="row">
           {/* A plain blinking dot; the level bar lives in the bottom bar. */}
           <text fg={COLOR.love as any}>{ui.frame % 8 < 4 ? "● " : "  "}</text>
-          <text fg={COLOR.love as any}>recording</text>
+          <text fg={COLOR.love as any}>{ui.ready ? "recording" : "loading model…"}</text>
           <text fg={COLOR.muted as any}>{` ${clock(props.state.elapsed())}`}</text>
         </box>
       </Show>
@@ -133,7 +133,7 @@ export function FooterIcon(props: WidgetProps) {
   const { state, actions } = props;
   const { ui } = state;
   const sessionID = () => state.viewSession() ?? props.sessionID;
-  const working = () => ui.phase === "transcribing" || ui.phase === "normalizing";
+  const working = () => ui.phase === "transcribing" || ui.phase === "reviewing";
   return (
     <Show when={ui.sidebars === 0 && ui.phase !== "recording"}>
       <box flexDirection="row" flexShrink={0} onMouseUp={() => actions.open(sessionID())}>

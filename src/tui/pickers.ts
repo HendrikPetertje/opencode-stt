@@ -1,53 +1,101 @@
-/** The selection dialogs behind the settings rows. Each one saves the choice, then calls `done` to reopen the modal. */
-import { modelById, WHISPER_MODELS } from "../shared/models.ts";
-import type { RowKey } from "../shared/settings.ts";
-import { LANGUAGES } from "../shared/whisper.ts";
+import { LANGUAGES } from "../shared/languages.ts";
+import { CHUNK_CHOICES, engineSupported, MODELS, modelById, modelTitle, RUNTIMES } from "../shared/models.ts";
+import { REVIEW_WINDOWS } from "../shared/options.ts";
+import { speechModelId, windowLabel, type RowKey } from "../shared/settings.ts";
 import { detectBackend, listInputDevices } from "./engine/devices.ts";
-import { installedPath, modelDirs } from "./engine/model-files.ts";
+import { modelPath, modelsFolder, runtimeReady } from "./engine/installed.ts";
 import type { State } from "./state.ts";
 
 export type Picker = (done: () => void) => Promise<void>;
 export type Pickers = Partial<Record<RowKey, Picker>>;
 
-export function createPickers(state: State, download: (id: string) => Promise<void>): Pickers {
+export function createPickers(state: State, install: (id: string) => Promise<void>): Pickers {
   const { context, ui, settings, save } = state;
 
-  const whisperModel: Picker = async (done) => {
-    const value = await context.ui.dialog.select<string>({
-      title: "Whisper model",
+  /** The dialog's width is a presentation option of the active dialog, set right after the picker was shown. */
+  const widen = () => {
+    const set = () => {
+      try {
+        context.ui.dialog.set({ size: "xlarge" });
+      } catch {}
+    };
+    set();
+    setTimeout(set, 0);
+  };
+
+  const speechModel: Picker = async (done) => {
+    const ready = (id: string) => {
+      const model = modelById(id);
+      return !!model && runtimeReady(model.engine) && modelPath(model, ui.options.modelsDir) !== undefined;
+    };
+    const picked = context.ui.dialog.select<string>({
+      title: "Speech model",
       placeholder: "Search models",
-      current: settings().whisperModel,
-      options: WHISPER_MODELS.map((model) => {
-        const installed = installedPath(model, ui.options.modelsDir) !== undefined;
-        return {
-          title: model.label,
-          value: model.id,
-          description: `${installed ? "installed" : "not downloaded"} · ${model.size}${model.english ? " · English only" : ""}`,
-          category: installed ? "Installed" : "Download",
-        };
-      }),
+      current: speechModelId(settings(), process.platform, process.arch),
+      options: MODELS.filter((model) => engineSupported(model.engine, process.platform, process.arch)).map((model) => ({
+        title: modelTitle(model),
+        value: model.id,
+        description: ready(model.id) ? "installed" : "not installed",
+        category: RUNTIMES[model.engine].group,
+      })),
     });
+    widen();
+    const value = await picked;
     const model = value ? modelById(value) : undefined;
-    if (model && installedPath(model, ui.options.modelsDir)) {
-      save("whisperModel", model.id);
+    if (model && ready(model.id)) {
+      save("speechModel", model.id);
     } else if (model) {
+      const steps = [
+        runtimeReady(model.engine) ? undefined : `${RUNTIMES[model.engine].blurb} It is installed in its own Python environment (needs uv or Python 3.11+).`,
+        modelPath(model, ui.options.modelsDir)
+          ? undefined
+          : `Then the model (${model.size}) is downloaded ${model.engine === "mlx" ? "from Hugging Face into its cache" : `into ${modelsFolder(ui.options.modelsDir)}`}.`,
+      ].filter(Boolean);
       const ok = await context.ui.dialog.confirm({
-        title: `Download ${model.label}?`,
-        message: `${model.size} from huggingface.co/ggerganov/whisper.cpp, saved in ${modelDirs(ui.options.modelsDir)[0]}.`,
-        label: { confirm: "Download" },
+        title: `Install ${model.label}?`,
+        message: steps.join(" "),
+        label: { confirm: "Install" },
       });
-      if (ok) void download(model.id);
+      if (ok) void install(model.id);
     }
     done();
   };
 
   const language: Picker = async (done) => {
     const value = await context.ui.dialog.select<string>({
-      title: "Spoken language",
+      title: "Spoken language (multilingual models)",
       current: settings().language,
       options: Object.entries(LANGUAGES).map(([code, label]) => ({ title: label, value: code, description: code })),
     });
     if (value) save("language", value);
+    done();
+  };
+
+  const chunk: Picker = async (done) => {
+    const value = await context.ui.dialog.select<number>({
+      title: "Chunk size (MLX models)",
+      current: settings().chunkMs,
+      options: CHUNK_CHOICES.map((ms) => ({
+        title: `${ms} ms`,
+        value: ms,
+        description: ms === CHUNK_CHOICES[0] ? "text appears fastest" : ms === CHUNK_CHOICES[CHUNK_CHOICES.length - 1] ? "most accurate" : "a good balance",
+      })),
+    });
+    if (value) save("chunkMs", value);
+    done();
+  };
+
+  const reviewWindow: Picker = async (done) => {
+    const value = await context.ui.dialog.select<number>({
+      title: "Review window",
+      current: settings().reviewWindow,
+      options: REVIEW_WINDOWS.map((window) => ({
+        title: windowLabel(window),
+        value: window,
+        description: window === 0 ? "the reviewer sees and may rewrite everything, every time" : "earlier sentences are context only, and stay as they are",
+      })),
+    });
+    if (value !== undefined) save("reviewWindow", value);
     done();
   };
 
@@ -61,14 +109,14 @@ export function createPickers(state: State, download: (id: string) => Promise<vo
     done();
   };
 
-  const normalizer: Picker = async (done) => {
+  const reviewer: Picker = async (done) => {
     let models = context.data.location.model.list() ?? [];
     if (models.length === 0) {
       await context.data.location.model.sync().catch(() => {});
       models = context.data.location.model.list() ?? [];
     }
     const value = await context.ui.dialog.select<string>({
-      title: "Voice normalizer model",
+      title: "Voice reviewer model",
       placeholder: "Search models",
       current: settings().model,
       options: models
@@ -84,5 +132,5 @@ export function createPickers(state: State, download: (id: string) => Promise<vo
     done();
   };
 
-  return { whisperModel, language, mic, model: normalizer };
+  return { speechModel, language, chunkMs: chunk, mic, reviewWindow, model: reviewer };
 }

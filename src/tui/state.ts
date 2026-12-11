@@ -12,7 +12,7 @@ import { Stt } from "../rpc.ts";
 import { logError } from "../system/log.ts";
 
 export type Context = Plugin.Context;
-export type Phase = "idle" | "recording" | "transcribing" | "normalizing";
+export type Phase = "idle" | "recording" | "transcribing" | "reviewing";
 export type Variant = "info" | "success" | "warning" | "error";
 
 /** Sessions whose cost and recordings are remembered; the newest ones win. */
@@ -41,10 +41,10 @@ export function createState(context: Context) {
       level: 0,
       frame: 0,
       sidebars: 0,
-      /** Id of the whisper model being downloaded. */
-      downloading: "",
-      /** The options tabs above the prompt: how many, which one is in the prompt, and for which session. */
-      tabs: { count: 0, index: 0, session: "" },
+      /** Label of the model (and engine) being installed; empty when nothing is. */
+      busy: "",
+      /** The speech engine of the recording in progress has loaded its model. */
+      ready: false,
     },
   });
   // Durable: only what the user changed; everything else follows the plugin options.

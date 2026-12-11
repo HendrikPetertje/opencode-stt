@@ -15,8 +15,8 @@ describe("format", () => {
   });
 
   test("cost line with a priced and an unpriced call", () => {
-    let total = addUsage(emptyCost(), { cost: 0.0021, tokens: { input: 900, output: 100 } });
-    total = addUsage(total, undefined);
+    let total = addTranscript(addUsage(emptyCost(), { cost: 0.0021, tokens: { input: 900, output: 100 } }));
+    total = addTranscript(addUsage(total, undefined));
     expect(costLine(total)).toBe("$0.0021+ · 2 transcripts · 1.0k tokens · 1 unpriced");
   });
 

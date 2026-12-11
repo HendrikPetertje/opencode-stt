@@ -4,7 +4,7 @@ const object = { type: "object" } as const;
 
 /**
  * Recording and transcription run in the TUI. The server owns the plugin
- * options (the TUI does not receive them) and the normalization call: models
+ * options (the TUI does not receive them) and the review call (`normalize`): models
  * and their prices are reachable from there.
  */
 export const Stt = Rpc.define({

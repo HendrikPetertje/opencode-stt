@@ -1,36 +1,88 @@
-export interface WhisperModel {
+/** The speech engines the sidecar can run: each one needs its own Python environment. */
+export type Engine = "mlx" | "sherpa";
+
+export interface Runtime {
+  label: string;
+  /** Heading of the engine's group in the model picker: what it runs on and where. */
+  group: string;
+  /** What `pip install` gets. */
+  packages: readonly string[];
+  /** Module imported to check the environment works. */
+  module: string;
+  /** What the install prompt says about it. */
+  blurb: string;
+}
+
+export const RUNTIMES: Readonly<Record<Engine, Runtime>> = {
+  mlx: {
+    label: "MLX (Apple Silicon GPU)",
+    group: "MLX · runs on the Apple GPU, Apple Silicon only",
+    packages: ["mlx-audio>=0.6.10", "numpy"],
+    module: "mlx_audio",
+    blurb: "mlx-audio runs Nemotron on the Apple GPU.",
+  },
+  sherpa: {
+    label: "sherpa-onnx (CPU)",
+    group: "sherpa-onnx · runs on the CPU, macOS and Linux",
+    packages: ["sherpa-onnx", "numpy"],
+    module: "sherpa_onnx",
+    blurb: "sherpa-onnx runs Nemotron on the CPU, on macOS and Linux.",
+  },
+};
+
+export interface SttModel {
   id: string;
   label: string;
-  file: string;
+  engine: Engine;
   /** Approximate download size, for the picker. */
   size: string;
-  english: boolean;
+  /** Knows many languages: the language setting applies. English-only models ignore it. */
+  multilingual: boolean;
+  /** mlx: the Hugging Face repository. */
+  repo?: string;
+  /** sherpa: the archive to download (a .tar.bz2 with one folder inside, named like the archive). */
+  url?: string;
 }
 
-export const WHISPER_MODELS: readonly WhisperModel[] = [
-  { id: "tiny.en", label: "Tiny English", file: "ggml-tiny.en.bin", size: "75 MB", english: true },
-  { id: "tiny", label: "Tiny multilingual", file: "ggml-tiny.bin", size: "75 MB", english: false },
-  { id: "base.en", label: "Base English", file: "ggml-base.en.bin", size: "142 MB", english: true },
-  { id: "base", label: "Base multilingual", file: "ggml-base.bin", size: "142 MB", english: false },
-  { id: "small.en", label: "Small English", file: "ggml-small.en.bin", size: "466 MB", english: true },
-  { id: "small", label: "Small multilingual", file: "ggml-small.bin", size: "466 MB", english: false },
-  { id: "medium-q5_0", label: "Medium Q5 multilingual", file: "ggml-medium-q5_0.bin", size: "539 MB", english: false },
-  { id: "large-v3-turbo-q5_0", label: "Large v3 Turbo Q5", file: "ggml-large-v3-turbo-q5_0.bin", size: "574 MB", english: false },
-  { id: "large-v3-turbo-q8_0", label: "Large v3 Turbo Q8", file: "ggml-large-v3-turbo-q8_0.bin", size: "874 MB", english: false },
-  { id: "large-v3-turbo", label: "Large v3 Turbo", file: "ggml-large-v3-turbo.bin", size: "1.6 GB", english: false },
+const SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+const sherpaEnglish = (chunkMs: number): SttModel => ({
+  id: `sherpa-en-${chunkMs}`,
+  label: `Nemotron 3.0 English ${chunkMs} ms`,
+  engine: "sherpa",
+  size: "464 MB",
+  multilingual: false,
+  url: `${SHERPA}/sherpa-onnx-nemotron-speech-streaming-en-0.6b-${chunkMs}ms-int8-2026-04-25.tar.bz2`,
+});
+
+export const MODELS: readonly SttModel[] = [
+  { id: "mlx-en-4bit", label: "Nemotron 3.0 English", engine: "mlx", size: "618 MB", multilingual: false, repo: "animaslabs/nemotron-speech-streaming-en-0.6b-mlx-4bit" },
+  { id: "mlx-en-8bit", label: "Nemotron 3.0 English 8-bit", engine: "mlx", size: "886 MB", multilingual: false, repo: "animaslabs/nemotron-speech-streaming-en-0.6b-mlx-8bit" },
+  { id: "mlx-en", label: "Nemotron 3.0 English full precision", engine: "mlx", size: "2.5 GB", multilingual: false, repo: "nvidia/nemotron-speech-streaming-en-0.6b" },
+  { id: "mlx-35-8bit", label: "Nemotron 3.5 multilingual", engine: "mlx", size: "756 MB", multilingual: true, repo: "mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit" },
+  { id: "mlx-35", label: "Nemotron 3.5 multilingual bf16", engine: "mlx", size: "1.3 GB", multilingual: true, repo: "mlx-community/nemotron-3.5-asr-streaming-0.6b" },
+  sherpaEnglish(160),
+  sherpaEnglish(560),
+  sherpaEnglish(1120),
 ];
 
-export const DEFAULT_WHISPER_MODEL = "base.en";
+/** Name and size, as the picker lists it: `Nemotron 3.0 English · 618 MB`. */
+export const modelTitle = (model: SttModel): string => `${model.label} · ${model.size}`;
 
-export const modelById = (id: string): WhisperModel | undefined => WHISPER_MODELS.find((model) => model.id === id);
+export const modelById = (id: string): SttModel | undefined => MODELS.find((model) => model.id === id);
 
-export const modelUrl = (file: string): string => `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${file}`;
+/** The MLX engine needs Apple Silicon. */
+export const engineSupported = (engine: Engine, platform: string, arch: string): boolean => engine !== "mlx" || (platform === "darwin" && arch === "arm64");
 
-/** Full path of an installed model file, or undefined. */
-export function findModel(model: WhisperModel, dirs: readonly string[], exists: (path: string) => boolean): string | undefined {
-  for (const dir of dirs) {
-    const path = `${dir.replace(/\/+$/, "")}/${model.file}`;
-    if (exists(path)) return path;
-  }
-  return undefined;
+/** MLX English 4-bit on Apple Silicon, sherpa-onnx everywhere else. */
+export const defaultModelId = (platform: string, arch: string): string => (engineSupported("mlx", platform, arch) ? "mlx-en-4bit" : "sherpa-en-560");
+
+/** Folder name a sherpa archive unpacks to. */
+export function archiveFolder(url: string): string {
+  return (url.split("/").pop() ?? "").replace(/\.tar\.bz2$/, "");
 }
+
+/** Look-aheads the MLX English model was trained for; the multilingual one also has 320. */
+export const CHUNK_CHOICES: readonly number[] = [160, 560, 1120];
+
+/** Hugging Face cache folder name for a repository: `a/b` -> `models--a--b`. */
+export const repoCacheName = (repo: string): string => `models--${repo.replace(/\//g, "--")}`;

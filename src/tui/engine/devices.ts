@@ -40,9 +40,8 @@ export function onPath(program: string): boolean {
   }
 }
 
-/** What is missing to record and transcribe: a short label for the sidebar and the fix for the user. */
+/** What is missing to record: a short label for the sidebar and the fix for the user. */
 export function missingTool(): { label: string; detail: string } | undefined {
   if (!onPath("sox")) return { label: "sox missing", detail: "sox not found: brew install sox" };
-  if (!onPath("whisper-cli")) return { label: "whisper missing", detail: "whisper-cli not found: brew install whisper-cpp" };
   return undefined;
 }

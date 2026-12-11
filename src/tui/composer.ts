@@ -29,12 +29,14 @@ export function locate(before: string, after: string, addition: string, cursor?:
   return undefined;
 }
 
-/** What was put into the prompt, kept so it can be swapped for another option until the user edits the prompt. */
+/** What was put into the prompt, kept so it can be rewritten while you dictate, until the user edits the prompt. */
 export interface Insertion {
   /** The prompt still holds exactly what was inserted (or last swapped in). */
   intact(): boolean;
   /** Replaces the inserted text. False when the prompt was edited meanwhile, or cannot be set. */
   replace(text: string): boolean;
+  /** Takes the inserted text (and its separator) out again. False when the prompt was edited meanwhile. */
+  remove(): boolean;
 }
 
 /**
@@ -72,6 +74,20 @@ export function insertIntoComposer(renderer: unknown, text: string): Insertion |
           } catch {}
           current = next;
           length = inserted.length;
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      remove: () => {
+        if (start === undefined || typeof focused.setText !== "function" || (focused.plainText ?? "") !== current) return false;
+        try {
+          focused.setText(current.slice(0, start) + current.slice(start + length));
+          try {
+            focused.cursorOffset = start;
+          } catch {}
+          current = focused.plainText ?? "";
+          length = 0;
           return true;
         } catch {
           return false;

@@ -1,45 +1,84 @@
+import { defaultModelId } from "./models.ts";
 import type { Options } from "./options.ts";
 
 /** Remembered across projects and sessions (TUI durable storage). */
 export interface Settings {
-  /** Whisper model id, see models.ts. */
-  whisperModel: string;
+  /** Speech model id, see models.ts; empty follows the platform default. */
+  speechModel: string;
+  /** Locale for the multilingual models, or `auto`. */
   language: string;
+  /** MLX look-ahead in ms. */
+  chunkMs: number;
   /** Input device name; empty is the system default. */
   mic: string;
-  normalize: boolean;
-  /** Normalizer as `provider/model`; empty until picked or set through the `model` option. */
+  review: boolean;
+  /** Sentences the reviewer may rewrite per call; 0 is all. */
+  reviewWindow: number;
+  /** While recording, Enter stops and sends. */
+  enterSends: boolean;
+  /** Reviewer as `provider/model`; empty until picked or set through the `model` option. */
   model: string;
-  trimSilence: boolean;
 }
 
 export function defaults(options: Options): Settings {
   return {
-    whisperModel: options.whisperModel,
+    speechModel: options.speechModel ?? "",
     language: options.language,
+    chunkMs: options.chunkMs,
     mic: "",
-    normalize: options.normalize,
+    review: options.review,
+    reviewWindow: options.reviewWindow,
+    enterSends: options.enterSends,
     model: options.model ?? "",
-    trimSilence: options.trimSilence,
   };
 }
 
-export type RowKey = "whisperModel" | "language" | "mic" | "normalize" | "model" | "trimSilence" | "reset";
+/** The speech model id in use: the setting, or the default for this machine. */
+export const speechModelId = (settings: Settings, platform: string, arch: string): string => settings.speechModel || defaultModelId(platform, arch);
+
+export type RowKey = "speechModel" | "language" | "chunkMs" | "mic" | "review" | "reviewWindow" | "model" | "enterSends" | "reset";
 
 export interface Row {
   key: RowKey;
   label: string;
-  icon: "whisper" | "language" | "mic" | "normalize" | "model" | "trim" | "reset";
+  icon: "speech" | "language" | "chunk" | "mic" | "review" | "window" | "model" | "enter" | "reset";
   description: string;
 }
 
 export const ROWS: readonly Row[] = [
-  { key: "whisperModel", label: "Whisper model", icon: "whisper", description: "space: pick the speech model. Models that aren't downloaded yet can be downloaded from the picker." },
-  { key: "language", label: "Language", icon: "language", description: "space: pick the spoken language. English-only models always use English." },
+  {
+    key: "speechModel",
+    label: "Speech model",
+    icon: "speech",
+    description: "space: pick the speech model. Models (and the engine they run on) that aren't installed yet can be installed from the picker.",
+  },
+  { key: "language", label: "Language", icon: "language", description: "space: pick the spoken language. Only the multilingual models use it; the English ones always use English." },
+  {
+    key: "chunkMs",
+    label: "Chunk size",
+    icon: "chunk",
+    description: "space: pick how much audio the MLX models wait for before showing text. Smaller shows text sooner, larger is a bit more accurate. The sherpa models have it built in.",
+  },
   { key: "mic", label: "Microphone", icon: "mic", description: "space: pick the input device." },
-  { key: "normalize", label: "Normalize with LLM", icon: "normalize", description: "Clean up punctuation, filler words and software homophones with the normalizer model. Off: you get whisper's raw text." },
-  { key: "model", label: "Normalizer model", icon: "model", description: "space: pick the model that cleans up transcripts. Same provider as your chat model: priced. Other provider: works, but unpriced." },
-  { key: "trimSilence", label: "Trim leading silence", icon: "trim", description: "Cut silence at the start of a recording. A recording that is quiet throughout is kept whole. Turn off if the first word gets lost." },
+  {
+    key: "review",
+    label: "Review with LLM",
+    icon: "review",
+    description: "Have the reviewer model fix mis-heard words, software terms and punctuation as you dictate, and once more when you stop. Off: you get the speech model's text as is.",
+  },
+  {
+    key: "reviewWindow",
+    label: "Review window",
+    icon: "window",
+    description: "space: pick how many of the latest sentences the reviewer sees and may rewrite per call. All sends the whole transcript every time; fewer is cheaper and leaves older text alone.",
+  },
+  { key: "model", label: "Reviewer model", icon: "model", description: "space: pick the model that reviews transcripts. Same provider as your chat model: priced. Other provider: works, but unpriced." },
+  {
+    key: "enterSends",
+    label: "Enter sends",
+    icon: "enter",
+    description: "While recording, Enter stops the recording and sends the message, like the submit key. Only while recording: Enter does nothing special otherwise.",
+  },
   {
     key: "reset",
     label: "Reset to defaults",
@@ -52,11 +91,11 @@ export const ROWS: readonly Row[] = [
 export const ACTIONS: ReadonlySet<RowKey> = new Set(["reset"]);
 
 /** Rows that open a picker instead of toggling. */
-export const PICKERS: ReadonlySet<RowKey> = new Set(["whisperModel", "language", "mic", "model"]);
+export const PICKERS: ReadonlySet<RowKey> = new Set(["speechModel", "language", "chunkMs", "mic", "reviewWindow", "model"]);
 
 /** Applies a space/h/l press to a toggle row. */
 export function toggle(settings: Settings, key: RowKey, input: "toggle" | "left" | "right"): Settings {
-  if (key !== "normalize" && key !== "trimSilence") return settings;
+  if (key !== "review" && key !== "enterSends") return settings;
   return { ...settings, [key]: input === "toggle" ? !settings[key] : input === "right" };
 }
 
@@ -64,3 +103,6 @@ export function toggle(settings: Settings, key: RowKey, input: "toggle" | "left"
 export function changed(current: Settings, base: Settings): (keyof Settings)[] {
   return (Object.keys(base) as (keyof Settings)[]).filter((key) => current[key] !== base[key]);
 }
+
+/** "All" or the number of sentences, for the picker and the row. */
+export const windowLabel = (window: number): string => (window === 0 ? "all sentences" : window === 1 ? "last sentence" : `last ${window} sentences`);

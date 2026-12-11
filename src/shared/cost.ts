@@ -1,9 +1,9 @@
-/** Running normalization cost for one root session. Whisper itself runs locally and is free. */
+/** Running review cost for one root session. The speech model runs locally and is free. */
 export interface CostTotal {
   usd: number;
-  /** Transcripts recorded in the session, normalized or not. */
+  /** Transcripts recorded in the session, reviewed or not. */
   transcripts: number;
-  /** Normalization calls made. */
+  /** Review calls made: several per transcript while the review runs live. */
   calls: number;
   /** Calls whose cost is unknown (the `generate.text` fallback reports none). */
   unpriced: number;
@@ -29,14 +29,14 @@ export interface CallUsage {
   tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } };
 }
 
-/** A transcript that was not normalized (normalization off or failed). */
+/** One finished transcript. */
 export function addTranscript(total: CostTotal): CostTotal {
   return { ...total, transcripts: total.transcripts + 1 };
 }
 
-/** A transcript plus the normalization call that cleaned it up. */
+/** One review call. */
 export function addUsage(total: CostTotal, usage: CallUsage | undefined): CostTotal {
-  const next = { ...total, transcripts: total.transcripts + 1, calls: total.calls + 1 };
+  const next = { ...total, calls: total.calls + 1 };
   if (!usage || typeof usage.cost !== "number" || !Number.isFinite(usage.cost)) {
     next.unpriced += 1;
     return next;

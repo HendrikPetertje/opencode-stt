@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { addTranscript, addUsage, emptyCost, formatTokens, formatUsd, prune } from "./cost.ts";
 
 describe("cost", () => {
-  test("a priced call adds cost, tokens and a transcript", () => {
+  test("a priced call adds cost and tokens", () => {
     const total = addUsage(emptyCost(), { cost: 0.002, tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: 0 } } });
-    expect(total).toMatchObject({ usd: 0.002, transcripts: 1, calls: 1, unpriced: 0, input: 100, output: 25, cacheRead: 10 });
+    expect(total).toMatchObject({ usd: 0.002, transcripts: 0, calls: 1, unpriced: 0, input: 100, output: 25, cacheRead: 10 });
     expect(formatUsd(total)).toBe("$0.0020");
   });
 
@@ -14,7 +14,7 @@ describe("cost", () => {
     expect(formatUsd(total)).toBe("$0.00+");
   });
 
-  test("a transcript without normalization is free", () => {
+  test("a transcript on its own is free", () => {
     const total = addTranscript(emptyCost());
     expect(total).toMatchObject({ usd: 0, transcripts: 1, calls: 0, unpriced: 0 });
     expect(formatUsd(total)).toBe("$0.00");

@@ -8,6 +8,7 @@ import { usePlugin } from "@opencode/plugin/tui";
 import { TextAttributes } from "@opentui/core";
 import { createSignal, For, Show } from "solid-js";
 import { clock, timeOfDay } from "../../shared/format.ts";
+import type { Recording } from "../../shared/recording.ts";
 import type { Actions } from "../actions.ts";
 import type { State } from "../state.ts";
 import { RecordingRow } from "./recording-row.tsx";
@@ -121,26 +122,17 @@ export function RecordingsView(props: RecordingsViewProps) {
       <box flexDirection="column" flexGrow={1} minHeight={0}>
         {/* Keyed: the preview only ever sees a real recording, also when the list empties under it. */}
         <Show when={selectedRecording()} keyed fallback={<text fg={COLOR.muted as any}>Nothing selected.</text>}>
-          {(recording) => (
+          {(recording: Recording) => (
             <>
               <text flexShrink={0} fg={(recording.ok ? COLOR.foam : COLOR.love) as any} attributes={TextAttributes.BOLD}>
                 {`${recording.ok ? "✓" : "✗"} ${recording.label}`}
               </text>
               <text flexShrink={0} fg={COLOR.muted as any}>
-                {`${timeOfDay(recording.at)} · ${clock(recording.durationMs)}${recording.ok ? (recording.raw ? " · cleaned up" : " · as heard") : ""}${recording.ok && !recording.inserted ? " · not inserted" : ""}`}
+                {`${timeOfDay(recording.at)} · ${clock(recording.durationMs)}${recording.ok ? (recording.raw ? " · reviewed" : " · as heard") : ""}${recording.ok && !recording.inserted ? " · not inserted" : ""}`}
               </text>
               <box height={1} flexShrink={0} />
               <scrollbox flexGrow={1} flexBasis={0} minHeight={0}>
                 <text fg={ctx.theme.text.base as any} wrapMode="word">{recording.ok ? recording.text : recording.detail}</text>
-                <Show when={recording.alternatives?.length}>
-                  <box height={1} flexShrink={0} />
-                  <text fg={COLOR.iris as any}>{`Other options (tab in the prompt): `}</text>
-                  <For each={recording.alternatives}>
-                    {(alternative, i) => (
-                      <text fg={COLOR.muted as any} wrapMode="word">{`${i() + 2}. ${alternative}`}</text>
-                    )}
-                  </For>
-                </Show>
                 <Show when={recording.raw}>
                   <box height={1} flexShrink={0} />
                   <text fg={COLOR.muted as any}>As heard:</text>

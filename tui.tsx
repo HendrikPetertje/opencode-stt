@@ -1,7 +1,8 @@
 /**
- * opencode-stt, TUI part: records with sox, transcribes with whisper-cli, has the transcript cleaned up through the
- * server part and puts it into your prompt. The sidebar widget lists the latest recordings and the session's cost; the
- * modal (click the widget, /stt, <leader>v) lists them all with a preview and has the settings. The pieces live in src/tui.
+ * opencode-stt, TUI part: records with sox, streams the audio to a local Nemotron speech engine and writes the text
+ * into your prompt while you speak. Finished sentences can be reviewed by a model through the server part. The sidebar
+ * widget lists the latest recordings and the session's cost; the modal (click the widget, /stt, <leader>v) lists them
+ * all with a preview and has the settings. The pieces live in src/tui.
  */
 import { Plugin } from "@opencode/plugin/tui";
 import type { JSX } from "@opentui/solid";
@@ -10,9 +11,7 @@ import { registerCommands } from "./src/tui/commands.ts";
 import { createPickers } from "./src/tui/pickers.ts";
 import { createPipeline } from "./src/tui/pipeline.ts";
 import { createState } from "./src/tui/state.ts";
-import { createTabs } from "./src/tui/tabs.ts";
 import { showModal } from "./src/tui/ui/modal.tsx";
-import { TabBar } from "./src/tui/ui/tab-bar.tsx";
 import { FooterIcon, RecordingStatus, Sidebar } from "./src/tui/ui/widgets.tsx";
 
 export default Plugin.define({
@@ -20,9 +19,8 @@ export default Plugin.define({
   setup(context) {
     const state = createState(context);
     void state.loadConfig();
-    const tabs = createTabs(state);
-    const pipeline = createPipeline(state, tabs);
-    const pickers = createPickers(state, pipeline.download);
+    const pipeline = createPipeline(state);
+    const pickers = createPickers(state, pipeline.install);
     const actions: Actions = {
       open: (sessionID, recordID) => showModal(state, pickers, actions, sessionID, { recordID }),
       insert: pipeline.insertRecording,
@@ -48,17 +46,11 @@ export default Plugin.define({
       append: "prompt.footer.status",
       render: inPrompt((sessionID) => <FooterIcon state={state} actions={actions} sessionID={sessionID} />),
     });
-    const stopTabs = context.ui.slot({
-      prepend: "session.composer.top",
-      render: () => <TabBar state={state} tabs={tabs} />,
-    });
     registerCommands(state, pipeline, (sessionID) => actions.open(sessionID));
 
     return () => {
       state.stop();
       pipeline.dispose();
-      tabs.dispose();
-      stopTabs?.();
       stopSidebar?.();
       stopFooter?.();
       stopRecording?.();
