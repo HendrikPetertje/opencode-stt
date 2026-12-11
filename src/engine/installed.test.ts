@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { modelById } from "../../shared/models.ts";
-import { sherpaFolder } from "../../shared/sidecar.ts";
+import { modelById } from "../shared/models.ts";
+import { sherpaFolder } from "../shared/sidecar.ts";
 import { modelPath, modelsFolder } from "./installed.ts";
 
 describe("installed models", () => {

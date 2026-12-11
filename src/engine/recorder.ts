@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { levelOf, outputArgs, pcmRms, recordArgs, seconds, type Backend } from "../../shared/audio.ts";
+import { levelOf, outputArgs, pcmRms, recordArgs, seconds, type Backend } from "../shared/audio.ts";
 
 export interface StartOptions {
   backend: Backend;

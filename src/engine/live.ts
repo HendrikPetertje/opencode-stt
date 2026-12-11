@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { RUNTIMES, type Engine } from "../../shared/models.ts";
-import { parseLine } from "../../shared/sidecar.ts";
+import { RUNTIMES, type Engine } from "../shared/models.ts";
+import { parseLine } from "../shared/sidecar.ts";
 import { pythonPath, sidecarScript } from "./installed.ts";
 
 /** How long the sidecar may take to flush after the audio ended. */

@@ -6,9 +6,9 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { RUNTIMES, type Engine, type SttModel } from "../../shared/models.ts";
-import { sherpaFolder } from "../../shared/sidecar.ts";
-import { dataDir } from "../../system/paths.ts";
+import { RUNTIMES, type Engine, type SttModel } from "../shared/models.ts";
+import { sherpaFolder } from "../shared/sidecar.ts";
+import { dataDir } from "../system/paths.ts";
 import { onPath } from "./devices.ts";
 import { modelsFolder, pythonPath, READY_MARK, runtimeReady, venvDir } from "./installed.ts";
 

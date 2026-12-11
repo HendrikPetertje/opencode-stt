@@ -1,22 +1,21 @@
 /**
- * Everything the TUI half remembers, and the helpers every other TUI file needs: settings (durable, only what the
- * user changed), the per-session cost and recordings (durable), and transient state (recording phase, meter level,
- * spinner frame).
+ * Everything the TUI half keeps, now that the server owns the settings, the cost and the recordings: a copy of what the
+ * server last reported per session (refreshed on its `changed` event), the transient state of this window (recording
+ * phase, meter level, spinner frame), and the one setting that belongs to this terminal UI only (the footer icon).
  */
 import type { Plugin } from "@opencode/plugin/tui";
-import { addTranscript, addUsage, emptyCost, prune, type CallUsage, type CostTotal } from "../shared/cost.ts";
+import type { Phase, ServerState } from "../shared/dictation.ts";
+import type { Recording } from "../shared/recording.ts";
+import type { CostTotal } from "../shared/cost.ts";
 import { parseOptions, type Options } from "../shared/options.ts";
-import { newRecordingId, withInserted, withoutRecording, withRecording, type Recording } from "../shared/recording.ts";
-import { changed, defaults, type Settings } from "../shared/settings.ts";
+import { defaults, type Settings } from "../shared/settings.ts";
 import { Stt } from "../rpc.ts";
 import { logError } from "../system/log.ts";
 
 export type Context = Plugin.Context;
-export type Phase = "idle" | "recording" | "transcribing" | "reviewing";
+export type { Phase };
 export type Variant = "info" | "success" | "warning" | "error";
 
-/** Sessions whose cost and recordings are remembered; the newest ones win. */
-const MAX_SESSIONS = 200;
 /**
  * Stand-in session for recordings made on the home screen, before the chat exists. They are moved to the new session
  * as soon as the route shows it (`adoptPending`).
@@ -45,22 +44,15 @@ export function createState(context: Context) {
       busy: "",
       /** The speech engine of the recording in progress has loaded its model. */
       ready: false,
+      /** What the server last said per root session (and `home`). */
+      states: {} as Record<string, ServerState>,
     },
   });
-  // Durable: only what the user changed; everything else follows the plugin options.
-  const [saved, updateSaved] = context.storage.store("settings", { initial: { overrides: {} as Partial<Settings> } });
-  const [costs, updateCosts] = context.storage.store("cost", { initial: { sessions: {} as Record<string, CostTotal> } });
-  const [history, updateHistory] = context.storage.store("recordings", { initial: { sessions: {} as Record<string, Recording[]> } });
+  // Durable, this terminal UI only: the desktop app has its own version of these.
+  const [local, updateLocal] = context.storage.store("local", { initial: { footerIcon: true } });
 
   const rpc = () => context.client.rpc(Stt) as any;
   const location = () => context.location ?? context.data.location.default();
-
-  const settings = (): Settings => ({ ...defaults(ui.options), ...saved.overrides });
-  const save = (key: keyof Settings, value: Settings[keyof Settings]) =>
-    void updateSaved((draft) => void ((draft.overrides as Record<string, unknown>)[key] = value));
-  /** Forgets every change: settings follow the plugin options (or the built-in defaults) again. */
-  const resetSettings = () => void updateSaved((draft) => void (draft.overrides = {}));
-  const changedSettings = () => changed(settings(), defaults(ui.options));
 
   const currentSession = (): string | undefined => {
     const route = context.ui.router.current();
@@ -80,6 +72,60 @@ export function createState(context: Context) {
       return sessionID;
     }
   };
+
+  // ---------------------------------------------------------------- what the server says
+
+  const states = (): Record<string, ServerState> => ui.states ?? {};
+  /** The state of the session in view, else any: the settings are the same in all of them. */
+  const anyState = (): ServerState | undefined => {
+    const view = viewSession();
+    return (view ? states()[rootOf(view)] : undefined) ?? Object.values(states())[0];
+  };
+
+  const refresh = async (sessionID: string | undefined): Promise<void> => {
+    const id = sessionID ? rootOf(sessionID) : HOME_KEY;
+    try {
+      const reply = (await rpc().state({ sessionID: id })) as ServerState;
+      setUi((draft) => {
+        (draft.states ??= {})[id] = reply;
+        draft.busy = reply.busy;
+        // Whoever records sets "recording" (this window, when it is the one capturing); the rest follows the server.
+        if (draft.phase !== "recording" && reply.phase !== "recording") draft.phase = reply.phase;
+      });
+    } catch (error) {
+      // The server registers its RPC a moment after the TUI starts; the next event retries.
+      if ((error as any)?.type !== "rpc.unavailable") logError("tui state", error);
+    }
+  };
+  const refreshAll = () => {
+    const ids = new Set([...Object.keys(states()), rootOf(viewSession() ?? HOME_KEY)]);
+    for (const id of ids) void refresh(id === HOME_KEY ? undefined : id);
+  };
+
+  const settings = (): Settings => ({ ...defaults(ui.options), ...(anyState()?.settings ?? {}), footerIcon: local.footerIcon !== false });
+  const save = (key: keyof Settings, value: Settings[keyof Settings]) => {
+    if (key === "footerIcon") return void updateLocal((draft) => void (draft.footerIcon = value as boolean));
+    // Show it at once; the server's `changed` event brings the real state.
+    setUi((draft) => {
+      for (const state of Object.values(draft.states ?? {})) (state.settings as any)[key] = value;
+    });
+    rpc()
+      .setSetting({ key, value })
+      .then(() => refresh(viewSession()))
+      .catch((error: unknown) => logError("tui setSetting", error));
+  };
+  /** Forgets every change: settings follow the plugin options (or the built-in defaults) again. */
+  const resetSettings = () => {
+    void updateLocal((draft) => void (draft.footerIcon = true));
+    rpc()
+      .resetSettings({})
+      .then(() => refresh(viewSession()))
+      .catch((error: unknown) => logError("tui resetSettings", error));
+  };
+  const changedSettings = (): string[] => [...(anyState()?.changed ?? []).filter((key) => key !== "footerIcon"), ...(local.footerIcon === false ? ["footerIcon"] : [])];
+  const models = () => anyState()?.models ?? [];
+  /** The speech model in use on the server: the setting, or the default for its machine. */
+  const speechModel = (): string => anyState()?.speechModel ?? settings().speechModel;
 
   /** Toasts are for what you just asked for (a download, a click that could not be done), never for background work. */
   const toast = (message: string, variant: Variant = "info") => context.ui.toast.show({ title: "Voice", message, variant, duration: 3000 });
@@ -106,46 +152,16 @@ export function createState(context: Context) {
     setUi((draft) => void (draft.level = Math.max(raw, draft.level * LEVEL_DECAY)));
   };
 
-  // ---------------------------------------------------------------- cost
+  // ---------------------------------------------------------------- cost and recordings
 
-  const costFor = (sessionID: string | undefined): CostTotal | undefined => (sessionID ? costs.sessions[rootOf(sessionID)] : undefined);
-  const addCost = (sessionID: string, usage: "none" | CallUsage | undefined) =>
-    void updateCosts((draft) => {
-      const rootID = rootOf(sessionID);
-      const total = draft.sessions[rootID] ?? emptyCost();
-      const next = usage === "none" ? addTranscript(total) : addUsage(total, usage);
-      // Delete first so the object's key order stays "least recently used first".
-      delete draft.sessions[rootID];
-      draft.sessions[rootID] = next;
-      draft.sessions = prune(draft.sessions, MAX_SESSIONS);
-    });
-
-  // ---------------------------------------------------------------- recordings
-
-  let counter = 0;
+  const costFor = (sessionID: string | undefined): CostTotal | undefined => (sessionID ? states()[rootOf(sessionID)]?.cost : undefined);
   /** Newest first. Subagent sessions share their parent's list. */
-  const recordingsFor = (sessionID: string | undefined): readonly Recording[] => (sessionID ? history.sessions[rootOf(sessionID)] ?? [] : []);
-  const addRecording = (sessionID: string, recording: Omit<Recording, "id">): Recording => {
-    const full: Recording = { ...recording, id: newRecordingId(recording.at, counter++) };
-    void updateHistory((draft) => {
-      const rootID = rootOf(sessionID);
-      const next = withRecording(draft.sessions[rootID] ?? [], full);
-      delete draft.sessions[rootID];
-      draft.sessions[rootID] = next;
-      draft.sessions = prune(draft.sessions, MAX_SESSIONS);
-    });
-    return full;
-  };
-  const removeRecording = (sessionID: string, id: string) =>
-    void updateHistory((draft) => {
-      const rootID = rootOf(sessionID);
-      if (draft.sessions[rootID]) draft.sessions[rootID] = withoutRecording(draft.sessions[rootID]!, id);
-    });
-  const markInserted = (sessionID: string, id: string) =>
-    void updateHistory((draft) => {
-      const rootID = rootOf(sessionID);
-      if (draft.sessions[rootID]) draft.sessions[rootID] = withInserted(draft.sessions[rootID]!, id);
-    });
+  const recordingsFor = (sessionID: string | undefined): readonly Recording[] => (sessionID ? states()[rootOf(sessionID)]?.recordings ?? [] : []);
+  const removeRecording = (sessionID: string, id: string) => void rpc().removeRecording({ sessionID: rootOf(sessionID), id }).catch((error: unknown) => logError("tui removeRecording", error));
+  const markInserted = (sessionID: string, id: string) => void rpc().markInserted({ sessionID: rootOf(sessionID), id }).catch((error: unknown) => logError("tui markInserted", error));
+  /** A failure found on this side (no sox, the microphone died) becomes a recording like any other. */
+  const fail = (sessionID: string, at: number, durationMs: number, label: string, detail: string) =>
+    void rpc().fail({ sessionID: rootOf(sessionID), at, durationMs, label, detail }).catch((error: unknown) => logError("tui fail", error));
 
   // ---------------------------------------------------------------- home recordings
 
@@ -156,7 +172,7 @@ export function createState(context: Context) {
    */
   const adoptPending = () => {
     const sessionID = currentSession();
-    const pending = history.sessions[HOME_KEY];
+    const pending = states()[HOME_KEY]?.recordings;
     if (adopting || !sessionID || !pending?.length) return;
     const info = context.data.session.get(sessionID);
     if (!info || info.parentID) return;
@@ -164,38 +180,17 @@ export function createState(context: Context) {
     const newest = pending[0]!.at;
     if (info.time.created < oldest - 1000 || info.time.created - newest > ADOPT_WINDOW_MS) return;
     adopting = true;
-    const rootID = rootOf(sessionID);
-    const cost = costs.sessions[HOME_KEY];
-    void Promise.all([
-      updateHistory((draft) => {
-        const moved = draft.sessions[HOME_KEY] ?? [];
-        const own = draft.sessions[rootID] ?? [];
-        delete draft.sessions[HOME_KEY];
-        delete draft.sessions[rootID];
-        draft.sessions[rootID] = [...own, ...moved];
-      }),
-      updateCosts((draft) => {
-        delete draft.sessions[HOME_KEY];
-        if (!cost) return;
-        const own = draft.sessions[rootID] ?? emptyCost();
-        delete draft.sessions[rootID];
-        draft.sessions[rootID] = {
-          usd: own.usd + cost.usd,
-          transcripts: own.transcripts + cost.transcripts,
-          calls: own.calls + cost.calls,
-          unpriced: own.unpriced + cost.unpriced,
-          input: own.input + cost.input,
-          output: own.output + cost.output,
-          cacheRead: own.cacheRead + cost.cacheRead,
-          cacheWrite: own.cacheWrite + cost.cacheWrite,
-        };
-      }),
-    ])
-      .catch((error) => logError("tui adopt", error))
+    rpc()
+      .adopt({ from: HOME_KEY, to: rootOf(sessionID) })
+      .then(() => {
+        setUi((draft) => void delete (draft.states ?? {})[HOME_KEY]);
+        refreshAll();
+      })
+      .catch((error: unknown) => logError("tui adopt", error))
       .finally(() => void (adopting = false));
   };
 
-  // ---------------------------------------------------------------- config
+  // ---------------------------------------------------------------- config and events
 
   /** The server registers its RPC a moment after the TUI starts, so ask a few times. */
   const loadConfig = async () => {
@@ -203,6 +198,7 @@ export function createState(context: Context) {
       try {
         const reply = (await rpc().config({}, { location: location() })) as Record<string, unknown>;
         setUi((draft) => void (draft.options = parseOptions(reply)));
+        refreshAll();
         return;
       } catch (error) {
         if ((error as any)?.type !== "rpc.unavailable") return logError("tui config", error);
@@ -211,8 +207,33 @@ export function createState(context: Context) {
     }
   };
 
+  const unsubscribers: (() => void)[] = [];
+  /** RPC events arrive as `{ type, data, … }`; handlers get `data`. */
+  const listen = (event: string, handler: (data: any) => void) => {
+    try {
+      unsubscribers.push(rpc().events.on(event, (envelope: any) => handler(envelope?.data ?? envelope)));
+    } catch (error) {
+      logError(`tui events.on ${event}`, error);
+    }
+  };
+  listen("changed", () => refreshAll());
+  listen("status", (data) =>
+    setUi((draft) => {
+      draft.busy = String(data?.busy ?? "");
+      draft.ready = !!data?.ready;
+      // The recording phase is set by whoever records; the rest follows the server.
+      if (data?.phase !== "recording") draft.phase = data?.phase ?? "idle";
+    }),
+  );
+
+  let lastView: string | undefined;
   const ticker = setInterval(() => {
     if (ui.phase !== "idle") setUi((draft) => void (draft.frame = (draft.frame + 1) % 600));
+    const view = viewSession();
+    if (view !== lastView) {
+      lastView = view;
+      void refresh(view === HOME_KEY ? undefined : view);
+    }
     adoptPending();
   }, TICK_MS);
 
@@ -224,8 +245,12 @@ export function createState(context: Context) {
     save,
     resetSettings,
     changedSettings,
+    models,
+    speechModel,
     rpc,
     location,
+    refresh,
+    listen,
     currentSession,
     viewSession,
     rootOf,
@@ -234,13 +259,15 @@ export function createState(context: Context) {
     elapsed,
     pushLevel,
     costFor,
-    addCost,
     recordingsFor,
-    addRecording,
     removeRecording,
     markInserted,
+    fail,
     loadConfig,
-    stop: () => clearInterval(ticker),
+    stop: () => {
+      clearInterval(ticker);
+      for (const off of unsubscribers) off?.();
+    },
   };
 }
 

@@ -24,6 +24,7 @@ export default Plugin.define({
     const actions: Actions = {
       open: (sessionID, recordID) => showModal(state, pickers, actions, sessionID, { recordID }),
       insert: pipeline.insertRecording,
+      record: pipeline.record,
     };
 
     const stopSidebar = context.ui.slot({
@@ -42,8 +43,9 @@ export default Plugin.define({
       prepend: "prompt.footer.status",
       render: inPrompt((sessionID) => <RecordingStatus state={state} actions={actions} sessionID={sessionID} />),
     });
+    // Far left, like the recording status (they never show together): just an icon, since the footer is tight.
     const stopFooter = context.ui.slot({
-      append: "prompt.footer.status",
+      prepend: "prompt.footer.status",
       render: inPrompt((sessionID) => <FooterIcon state={state} actions={actions} sessionID={sessionID} />),
     });
     registerCommands(state, pipeline, (sessionID) => actions.open(sessionID));

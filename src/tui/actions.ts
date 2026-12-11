@@ -4,4 +4,6 @@ export interface Actions {
   open(sessionID: string | undefined, recordID?: string): void;
   /** Puts a recording's text into the prompt. False when that was not possible. */
   insert(sessionID: string, recordID: string): boolean;
+  /** The record key: starts a recording, or stops it and leaves the text in the prompt. */
+  record(): void;
 }

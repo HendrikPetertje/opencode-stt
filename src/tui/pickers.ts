@@ -1,16 +1,15 @@
 import { LANGUAGES } from "../shared/languages.ts";
-import { CHUNK_CHOICES, engineSupported, MODELS, modelById, modelTitle, RUNTIMES } from "../shared/models.ts";
+import { CHUNK_CHOICES } from "../shared/models.ts";
 import { REVIEW_WINDOWS } from "../shared/options.ts";
-import { speechModelId, windowLabel, type RowKey } from "../shared/settings.ts";
-import { detectBackend, listInputDevices } from "./engine/devices.ts";
-import { modelPath, modelsFolder, runtimeReady } from "./engine/installed.ts";
+import { windowLabel, type RowKey } from "../shared/settings.ts";
+import { detectBackend, listInputDevices } from "../engine/devices.ts";
 import type { State } from "./state.ts";
 
 export type Picker = (done: () => void) => Promise<void>;
 export type Pickers = Partial<Record<RowKey, Picker>>;
 
 export function createPickers(state: State, install: (id: string) => Promise<void>): Pickers {
-  const { context, ui, settings, save } = state;
+  const { context, settings, save } = state;
 
   /** The dialog's width is a presentation option of the active dialog, set right after the picker was shown. */
   const widen = () => {
@@ -24,32 +23,29 @@ export function createPickers(state: State, install: (id: string) => Promise<voi
   };
 
   const speechModel: Picker = async (done) => {
-    const ready = (id: string) => {
-      const model = modelById(id);
-      return !!model && runtimeReady(model.engine) && modelPath(model, ui.options.modelsDir) !== undefined;
-    };
     const picked = context.ui.dialog.select<string>({
       title: "Speech model",
       placeholder: "Search models",
-      current: speechModelId(settings(), process.platform, process.arch),
-      options: MODELS.filter((model) => engineSupported(model.engine, process.platform, process.arch)).map((model) => ({
-        title: modelTitle(model),
-        value: model.id,
-        description: ready(model.id) ? "installed" : "not installed",
-        category: RUNTIMES[model.engine].group,
-      })),
+      current: state.speechModel(),
+      options: state
+        .models()
+        .filter((model) => model.supported)
+        .map((model) => ({
+          title: `${model.label} · ${model.size}`,
+          value: model.id,
+          description: model.installed ? "installed" : "not installed",
+          category: model.group,
+        })),
     });
     widen();
     const value = await picked;
-    const model = value ? modelById(value) : undefined;
-    if (model && ready(model.id)) {
+    const model = state.models().find((item) => item.id === value);
+    if (model && model.installed) {
       save("speechModel", model.id);
     } else if (model) {
       const steps = [
-        runtimeReady(model.engine) ? undefined : `${RUNTIMES[model.engine].blurb} It is installed in its own Python environment (needs uv or Python 3.11+).`,
-        modelPath(model, ui.options.modelsDir)
-          ? undefined
-          : `Then the model (${model.size}) is downloaded ${model.engine === "mlx" ? "from Hugging Face into its cache" : `into ${modelsFolder(ui.options.modelsDir)}`}.`,
+        model.runtimeInstalled ? undefined : `${model.blurb} It is installed in its own Python environment (needs uv or Python 3.11+).`,
+        model.installed ? undefined : `Then the model (${model.size}) is downloaded into ${model.folder}.`,
       ].filter(Boolean);
       const ok = await context.ui.dialog.confirm({
         title: `Install ${model.label}?`,

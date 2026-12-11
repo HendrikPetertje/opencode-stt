@@ -3,11 +3,9 @@ import { usePlugin } from "@opencode/plugin/tui";
 import { TextAttributes } from "@opentui/core";
 import { createSignal } from "solid-js";
 import { LANGUAGES } from "../../shared/languages.ts";
-import { modelById } from "../../shared/models.ts";
-import { ACTIONS, PICKERS, ROWS, speechModelId, toggle, windowLabel, type RowKey } from "../../shared/settings.ts";
-import { missingTool } from "../engine/devices.ts";
-import { logFolderLabel, openLogFolder } from "../engine/log-folder.ts";
-import { modelPath, runtimeReady } from "../engine/installed.ts";
+import { ACTIONS, PICKERS, ROWS, toggle, windowLabel, type RowKey } from "../../shared/settings.ts";
+import { missingTool } from "../../engine/devices.ts";
+import { logFolderLabel, openLogFolder } from "../../engine/log-folder.ts";
 import type { Pickers } from "../pickers.ts";
 import type { State } from "../state.ts";
 import { COLOR, ICON } from "./theme.ts";
@@ -48,7 +46,7 @@ export function SettingsView(props: SettingsViewProps) {
   let scroll: { scrollTo(position: number): void } | undefined;
 
   const flip = (key: RowKey, input: "toggle" | "left" | "right") => {
-    if (key === "review" || key === "enterSends") save(key, toggle(settings(), key, input)[key]);
+    if (key === "review" || key === "enterSends" || key === "footerIcon") save(key, toggle(settings(), key, input)[key]);
   };
   const move = (delta: number) => {
     const next = Math.max(0, Math.min(ROWS.length - 1, row() + delta));
@@ -99,9 +97,9 @@ export function SettingsView(props: SettingsViewProps) {
     switch (key) {
       case "speechModel": {
         if (ui.busy) return { text: `installing ${ui.busy}…`, color: COLOR.gold };
-        const model = modelById(speechModelId(current, process.platform, process.arch));
-        const installed = model ? runtimeReady(model.engine) && modelPath(model, ui.options.modelsDir) !== undefined : false;
-        return { text: `${model?.label ?? current.speechModel}${installed ? "" : " (not installed)"}`, color: installed ? COLOR.foam : COLOR.love };
+        const model = state.models().find((item) => item.id === state.speechModel());
+        const installed = model?.installed ?? false;
+        return { text: `${model?.label ?? state.speechModel()}${installed ? "" : " (not installed)"}`, color: installed ? COLOR.foam : COLOR.love };
       }
       case "language":
         return { text: LANGUAGES[current.language] ?? current.language, color: COLOR.gold };
@@ -115,6 +113,8 @@ export function SettingsView(props: SettingsViewProps) {
         return { text: current.review ? "on" : "off", color: current.review ? COLOR.foam : COLOR.muted };
       case "enterSends":
         return { text: current.enterSends ? "on" : "off", color: current.enterSends ? COLOR.foam : COLOR.muted };
+      case "footerIcon":
+        return { text: current.footerIcon ? "on" : "off", color: current.footerIcon ? COLOR.foam : COLOR.muted };
       case "reviewWindow":
         return { text: windowLabel(current.reviewWindow), color: current.review ? COLOR.gold : COLOR.muted };
       case "reset": {

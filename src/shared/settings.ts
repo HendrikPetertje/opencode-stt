@@ -18,6 +18,8 @@ export interface Settings {
   enterSends: boolean;
   /** Reviewer as `provider/model`; empty until picked or set through the `model` option. */
   model: string;
+  /** TUI only (the desktop window has its own): a mic icon at the left of the footer while not recording. */
+  footerIcon: boolean;
 }
 
 export function defaults(options: Options): Settings {
@@ -30,13 +32,14 @@ export function defaults(options: Options): Settings {
     reviewWindow: options.reviewWindow,
     enterSends: options.enterSends,
     model: options.model ?? "",
+    footerIcon: true,
   };
 }
 
 /** The speech model id in use: the setting, or the default for this machine. */
 export const speechModelId = (settings: Settings, platform: string, arch: string): string => settings.speechModel || defaultModelId(platform, arch);
 
-export type RowKey = "speechModel" | "language" | "chunkMs" | "mic" | "review" | "reviewWindow" | "model" | "enterSends" | "reset";
+export type RowKey = "speechModel" | "language" | "chunkMs" | "mic" | "review" | "reviewWindow" | "model" | "enterSends" | "footerIcon" | "reset";
 
 export interface Row {
   key: RowKey;
@@ -80,6 +83,12 @@ export const ROWS: readonly Row[] = [
     description: "While recording, Enter stops the recording and sends the message, like the submit key. Only while recording: Enter does nothing special otherwise.",
   },
   {
+    key: "footerIcon",
+    label: "Footer mic icon",
+    icon: "mic",
+    description: "Show a small mic icon at the left of the footer while not recording; click it to start. While recording the level meter always shows. Only for this terminal UI: the desktop app has its own setting.",
+  },
+  {
     key: "reset",
     label: "Reset to defaults",
     icon: "reset",
@@ -95,7 +104,7 @@ export const PICKERS: ReadonlySet<RowKey> = new Set(["speechModel", "language", 
 
 /** Applies a space/h/l press to a toggle row. */
 export function toggle(settings: Settings, key: RowKey, input: "toggle" | "left" | "right"): Settings {
-  if (key !== "review" && key !== "enterSends") return settings;
+  if (key !== "review" && key !== "enterSends" && key !== "footerIcon") return settings;
   return { ...settings, [key]: input === "toggle" ? !settings[key] : input === "right" };
 }
 

@@ -16,7 +16,7 @@ function walk(dir: string): string[] {
   });
 }
 
-const files = ["index.ts", "tui.tsx", ...walk(join(root, "src")).map((file) => relative(root, file))];
+const files = ["index.ts", "tui.tsx", "gui.tsx", ...walk(join(root, "src")).map((file) => relative(root, file))];
 
 interface Import {
   from: string;
@@ -43,7 +43,8 @@ const shared = (file: string) => under(file, "src/shared");
 const system = (file: string) => under(file, "src/system");
 const server = (file: string) => file === "index.ts" || under(file, "src/server");
 const tui = (file: string) => file === "tui.tsx" || under(file, "src/tui");
-const engine = (file: string) => under(file, "src/tui/engine");
+const engine = (file: string) => under(file, "src/engine");
+const gui = (file: string) => file === "gui.tsx" || under(file, "src/gui");
 const ui = (file: string) => under(file, "src/tui/ui");
 
 const UI_PACKAGE = /^(solid-js|@opentui|@opencode\/plugin\/tui)/;
@@ -52,7 +53,7 @@ const OPENCODE_PACKAGE = /^@opencode/;
 describe("architecture", () => {
   test("every source file lives in a known place", () => {
     const strays = files.filter(
-      (file) => !["index.ts", "tui.tsx", "src/rpc.ts"].includes(file) && !["src/shared", "src/system", "src/server", "src/tui"].some((dir) => under(file, dir)),
+      (file) => !["index.ts", "tui.tsx", "gui.tsx", "src/rpc.ts"].includes(file) && !["src/shared", "src/system", "src/server", "src/engine", "src/gui", "src/tui"].some((dir) => under(file, dir)),
     );
     expect(strays).toEqual([]);
   });
@@ -77,21 +78,33 @@ describe("architecture", () => {
     expect(offenders(bad)).toEqual([]);
   });
 
-  test("the engine (sox, the sidecar, uv, curl) has no UI and does not know the rest of the TUI", () => {
+  test("the engine (sox, the sidecar, uv, curl) has no UI and knows only shared and system", () => {
     const bad = all.filter(
       (i) =>
         engine(i.from) &&
         (UI_PACKAGE.test(i.spec) ||
           OPENCODE_PACKAGE.test(i.spec) ||
           i.target?.endsWith(".tsx") ||
-          (i.target !== undefined && !(under(i.target, "src/tui/engine") || under(i.target, "src/shared") || under(i.target, "src/system")))),
+          (i.target !== undefined && !(under(i.target, "src/engine") || under(i.target, "src/shared") || under(i.target, "src/system")))),
     );
     expect(offenders(bad)).toEqual([]);
   });
 
   test("components only draw: they never touch the engine's processes", () => {
-    const processes = ["src/tui/engine/recorder.ts", "src/tui/engine/live.ts", "src/tui/engine/runtime.ts"];
+    const processes = ["src/engine/recorder.ts", "src/engine/live.ts", "src/engine/runtime.ts"];
     const bad = all.filter((i) => ui(i.from) && (processes.includes(i.target ?? "") || /^node:child_process$/.test(i.spec)));
+    expect(offenders(bad)).toEqual([]);
+  });
+
+  test("the desktop half has no Node: it uses shared code, the RPC contract and the GUI SDK only", () => {
+    const bad = all.filter(
+      (i) =>
+        gui(i.from) &&
+        (/^(node:|bun:)/.test(i.spec) ||
+          i.spec === "@opencode/plugin" ||
+          (OPENCODE_PACKAGE.test(i.spec) && !i.spec.startsWith("@opencode/plugin/gui") && i.spec !== "@opencode/plugin/rpc") ||
+          (i.target !== undefined && !(under(i.target, "src/shared") || under(i.target, "src/gui") || i.target === "src/rpc.ts" || i.target === "gui.tsx"))),
+    );
     expect(offenders(bad)).toEqual([]);
   });
 

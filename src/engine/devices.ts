@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { parsePactlSources, type Backend, type InputDevice } from "../../shared/audio.ts";
+import { parsePactlSources, type Backend, type InputDevice } from "../shared/audio.ts";
 
 export function detectBackend(): Backend {
   if (process.platform === "darwin") return "coreaudio";

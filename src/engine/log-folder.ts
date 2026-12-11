@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { stateDir } from "../../system/paths.ts";
+import { stateDir } from "../system/paths.ts";
 
 /** The log folder as shown in settings, with the home folder as `~`. */
 export function logFolderLabel(): string {

@@ -27,6 +27,7 @@ export const REASON = {
   noEngine: "not installed",
   engine: "engine failed",
   mic: "mic error",
+  interrupted: "interrupted",
   error: "error",
 } as const;
 

@@ -5,27 +5,37 @@ the flows, and the traps. User docs are in `README.md`.
 
 ## What it is
 
-An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x) with two halves loaded from
-one package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`),
-plus a Python **sidecar** (`sidecar/stt_sidecar.py`) that runs the speech model.
-Speech-to-text only; there is no text-to-speech.
+An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x) with three halves loaded from one package (`package.json`
+`exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./gui-experimental` -> `dist/gui-experimental.cjs`, built from
+`gui.tsx`), plus a Python **sidecar** (`sidecar/stt_sidecar.py`) that runs the speech model. Speech-to-text only.
 
-- **TUI half** (`tui.tsx` -> `src/tui/`): records with `sox`, streams the PCM to
-  the sidecar, writes the text it gets back into the prompt *while the user
-  speaks*, runs the optional review, keeps the list of recordings, and draws the
-  sidebar widget, the bottom-bar recording status and the modal (recordings +
-  settings). It gets **no plugin options and no server state**.
-- **Server half** (`index.ts` -> `src/server/`): serves the plugin options over
-  RPC and reviews a piece of transcript with a model from the user's own
-  providers (`normalize`, the RPC name predates the rename to "review"). It is
-  the only part that can call models and see prices.
-- **Sidecar** (`sidecar/stt_sidecar.py`): stdin = raw 16 kHz mono s16le PCM,
-  stdout = JSON lines (`ready`, `partial`, `final`, `error`), see
-  `src/shared/sidecar.ts`. Closing stdin is the stop signal: the sidecar feeds
-  the model 2 s of silence until everything is flushed, then writes `final`.
-  Engines: `sherpa` (sherpa-onnx online transducer, CPU, Nemotron int8 ONNX, the
-  chunk size is baked into the model) and `mlx` (mlx-audio streaming session,
-  Apple GPU, `transcription_delay_ms` = chunk size, `language` for 3.5).
+**The server owns dictation; clients only capture audio and show text.**
+
+- **Server half** (`index.ts` -> `src/server/`): `dictation.ts` runs the speech engine (the sidecar, via
+  `src/engine/live.ts`), the live review (`normalizer.ts`), installs engines and models, and remembers **settings, cost
+  and recordings** (server `ctx.storage`, keys `dictation:*`). One take at a time, server-wide. It lives on
+  `globalThis.__opencodeSttServer` (one copy per location / hot reload; `latest` points at the newest copy's emit,
+  storage and normalizer).
+- **Clients** capture the microphone and push 16 kHz mono s16le blocks with `audio`, and write the text of the `text`
+  events into the prompt:
+  - **TUI** (`tui.tsx` -> `src/tui/`): records with `sox` (`src/engine/recorder.ts`, in the terminal process, so the
+    terminal's microphone permission applies). A thin client: `state.ts` mirrors the server's `state` per session,
+    `pipeline.ts` records, pushes audio and inserts text (`composer.ts`). The only setting it keeps itself is
+    `footerIcon` (TUI durable storage).
+  - **Desktop** (`gui.tsx`): records with the browser microphone (`getUserMedia`, ScriptProcessor at 16 kHz) and has
+    its own `prefs` store (`micId`, `hideIdle`). Header mic button -> Voice tab in the side region (recordings,
+    sticky settings button); settings dialog; a `ComposerPill` above the prompt (start, then animation + clock, red
+    stop on hover of the icon, via a `:hover` rule inside the animated SVG); `<leader>`/`ctrl+r` keys through
+    `src/gui/leader.ts` (leader chord `ctrl+o`, option `leader`). No dictation on the home screen: the window has no
+    composer there.
+- **Sidecar**: stdin = raw 16 kHz mono s16le PCM, stdout = JSON lines (`ready`, `partial`, `final`, `error`), see
+  `src/shared/sidecar.ts`. Closing stdin is the stop signal: the sidecar feeds the model 2 s of silence until everything
+  is flushed, then writes `final`. Engines: `sherpa` (sherpa-onnx, CPU) and `mlx` (mlx-audio, Apple GPU).
+
+RPC (`src/rpc.ts`): `config`, `normalize` (the review call), `state`, `start`, `audio`, `finish`, `cancel`, `install`,
+`setSetting`, `resetSettings`, `removeRecording`, `markInserted`, `fail` (a client-side failure becomes a recording),
+`adopt` (home recordings -> the new chat). Events: `status` (phase, ready, busy), `text` (what the prompt should show),
+`changed` (re-read `state`). The `state` payload is `ServerState` in `src/shared/dictation.ts`.
 
 The halves talk only through the RPC contract in `src/rpc.ts` and the types in
 `src/shared/protocol.ts`. The TUI and the sidecar talk through the pipes.
@@ -48,49 +58,45 @@ normalize with alternatives as tabs) is the `main` branch before
 ## Data flow
 
 ```
-        TUI process (Solid + OpenTUI)                               server process (Bun)
-┌───────────────────────────────────────────────────────┐        ┌──────────────────────────────┐
-│ commands ─▶ pipeline ─▶ engine/recorder ─▶ sox         │        │ index.ts                     │
-│              │   │          │ PCM                      │        │  ├─ config RPC ─▶ Options    │
-│              │   │          ▼                          │        │  └─ normalize RPC (= review) │
-│              │   └─▶ engine/live ─▶ python sidecar     │        │      │                       │
-│              │          ▲  stdin PCM / stdout JSON     │  RPC   │      ▼                       │
-│              │          │ partial · final              │        │  normalizer.ts               │
-│              ├─▶ hear(): sentences ─▶ committed + tail │        │   ├─ session.generate (+2 hooks) ─▶ provider
-│              ├─▶ rpc.normalize(session, model, window) ──────▶ │   └─ generate.text (fallback)│
-│              │◀─ { text, usage } ◀─────────────────────────────│                              │
-│              ▼                                         │        └──────────────────────────────┘
-│  composer.insertIntoComposer ─▶ focused prompt textarea (rewritten with Insertion.replace)
-│  state ── durable: settings · cost · recordings   memory: phase · level · ready · busy
-│              └──▶ ui: Sidebar · LiveRow · RecordingRow · Modal (recordings | settings)
-└───────────────────────────────────────────────────────┘
+  client (TUI process, or desktop window)                     server process (Bun)
+┌──────────────────────────────────────────┐   audio (RPC)   ┌───────────────────────────────────────┐
+│ microphone: sox (TUI) / getUserMedia (GUI)│ ──────────────▶ │ dictation.ts (one take at a time)      │
+│  16 kHz mono s16le blocks, ~100 ms        │                 │  ├─ engine/live ─▶ python sidecar      │
+│                                          │ ◀── `text` ──── │  │    stdin PCM / stdout JSON          │
+│ prompt: composer.ts (TUI) / composer API  │   events        │  ├─ hear(): sentences ─▶ committed+tail│
+│  (GUI) writes the text of `text` events   │ ◀── `status` ── │  ├─ review ─▶ normalizer.ts ─▶ provider │
+│                                          │ ◀── `changed` ─ │  └─ stores: settings · cost · recordings│
+│ UI: sidebar/modal (TUI), Voice tab,       │   state (RPC)   └───────────────────────────────────────┘
+│  pill, settings dialog (GUI)              │
+└──────────────────────────────────────────┘
 ```
 
-Rules of thumb: only the server half can call models and see prices; only the
-TUI half touches the microphone, the sidecar, the files and the prompt;
-`src/shared` is pure and used by both; the architecture test
-(`src/architecture.test.ts`) keeps it so.
+Rules of thumb: only the server calls models, runs the engine and remembers anything; only a client touches the
+microphone and the prompt (it needs the user's microphone permission and the user's composer); `src/shared` is pure
+and used by all; the architecture test (`src/architecture.test.ts`) keeps it so. Audio is pushed, not pulled: a client
+that stops sending is abandoned after 6 s (`dictation.ts` watchdog) so one dead window never blocks the others.
 
 ## Layout
 
 ```
-index.ts          server entry: options, config + normalize RPC, normalizer (in a try block)
+index.ts          server entry: options, RPC, normalizer (try block), the one shared dictation
 tui.tsx           TUI entry: composes src/tui, registers slots, cleanup
+gui.tsx           desktop entry (built to dist/gui-experimental.cjs): Voice tab, pill, settings dialog, keys
 sidecar/          stt_sidecar.py: the Python side (no tests; exercised by hand, see Testing)
-src/rpc.ts        the RPC contract (Stt: config, normalize)
-src/shared/       pure code and types used by both halves
-src/system/       Node-only helpers used by both halves: log.ts, paths.ts (stateDir, dataDir, huggingFaceHome)
-src/server/       server only: normalizer.ts, prompt-file.ts
+src/rpc.ts        the RPC contract (Stt)
+src/shared/       pure code and types used by every half (also `dictation.ts`: ServerState, ModelInfo)
+src/system/       Node-only helpers: log.ts, paths.ts (stateDir, dataDir, huggingFaceHome)
+src/engine/       Node processes and files, no UI: recorder (sox, TUI), live (the sidecar process), runtime (uv/pip
+                  installs, model downloads), installed (where things are on disk), devices, log-folder
+src/server/       server only: dictation.ts (engine + review + stores), normalizer.ts, prompt-file.ts
+src/gui/          desktop only: icons (mic.svg, recording.svg), leader.ts (leader-key shortcuts)
 src/tui/          TUI only
-  state.ts        stores (settings, cost, recordings), meter level, toasts, config loading, ticker
-  pipeline.ts     the live flow (see below); install of engines and models; every outcome is a Recording
+  state.ts        thin client of the server: per-session `ServerState`, meter level, toasts, `footerIcon`
+  pipeline.ts     records with sox, pushes audio, writes the server's text into the prompt, delivers it
   composer.ts     inserts text into the focused text input (the prompt); an Insertion can be replaced or removed
   pickers.ts      the selection dialogs behind the settings rows
   commands.ts     the key layer (record, submit, cancel, open)
-  actions.ts      the Actions interface the UI uses (open the modal, insert a recording)
-  engine/         Node processes and files, no Solid: recorder (sox), live (the sidecar process),
-                  runtime (uv/pip installs, model downloads), installed (where things are on disk, no
-                  processes), devices, log-folder
+  actions.ts      the Actions interface the UI uses (open the modal, insert a recording, record)
   ui/             Solid components only: widgets.tsx (sidebar + live row + footer status + idle icon),
                   recording-row.tsx, modal.tsx (shell), recordings-view.tsx, settings-view.tsx, theme.ts
 ```
@@ -111,12 +117,12 @@ offending import):
 
 - `shared` is pure: no `node:`, UI or `@opencode` imports, only itself.
 - `system` uses only Node and itself.
-- The server half never imports `src/tui`, `tui.tsx`, `.tsx` files or UI packages.
+- The server half never imports `src/tui`, `tui.tsx`, `.tsx` files or UI packages; it may use `engine`.
+- The desktop half (`gui.tsx`, `src/gui`) has no Node: only `shared`, `src/rpc.ts`, itself and `@opencode/plugin/gui`.
 - The TUI half never imports `src/server`, `index.ts` or the server plugin API
   (`@opencode/plugin`, `@opencode/plugin/rpc`). `@opencode/plugin/tui` is fine.
 - `engine` has no UI or OpenCode imports and knows only `shared` and `system`.
-- `ui` components never import the process code (`recorder`, `live`, `runtime`)
-  or `node:child_process`. They may import `engine/installed.ts` (disk checks only).
+- `ui` components never import the process code (`recorder`, `live`, `runtime`) or `node:child_process`.
 - `rpc.ts` imports only `@opencode/plugin/rpc`.
 - Only the server half and `rpc.ts` use the server plugin API.
 
@@ -124,11 +130,17 @@ New code goes where the rules put it: logic without side effects in `shared`
 (with a colocated `*.test.ts`), anything that spawns or reads files in
 `engine`/`server`/`system`, anything that draws in `ui`.
 
-## The live flow (`src/tui/pipeline.ts`)
+## The live flow
+
+The logic below (hearing, sentences, review, finishing) lives in **`src/server/dictation.ts`**; the clients only differ
+in how they capture and how they write the prompt. `src/tui/pipeline.ts` is the TUI client: `record` -> `start` RPC
+-> sox -> `audio` pushes -> `finish` RPC -> deliver. Where the text below says "the pipeline", read the server for
+hearing/review/outcomes and the client for the microphone and the prompt. A client reports its own failures (no sox, a
+dead microphone) with `fail`, which makes them recordings too.
 
 `createPipeline(state)` owns one `Recorder` and one `Take` (the recording in
 progress). **Every outcome is a `Recording`** (`shared/recording.ts`) added with
-`state.addRecording`: a success has `label` (`success`, or `raw text` when a
+`addRecording` (on the server): a success has `label` (`success`, or `raw text` when a
 review failed), `text` and `raw` (the speech model's text, when the review
 changed it); a failure has a short `label` from `REASON` and the full `detail`.
 **Nothing in the pipeline toasts** (only `install` does: the user just asked).
@@ -245,37 +257,40 @@ speech model's text.
 
 | State | Where | Notes |
 |---|---|---|
-| Plugin options | server (`parseOptions(ctx.options)`) | Reach the TUI through RPC `config`; the TUI keeps them in the memory store as `ui.options` |
-| `settings` overrides | TUI `storage.store("settings")` (durable, synced) | Only keys the user changed. `settings()` = `defaults(ui.options)` + overrides. An empty `speechModel` means the platform default (`speechModelId`) |
-| Cost per root session | TUI `storage.store("cost")` (durable) | `{ sessions: Record<rootID, CostTotal> }`, least recently used first, pruned to 200. `addCost(id, usage)` = a review call, `addCost(id, "none")` = a transcript |
-| Recordings per root session | TUI `storage.store("recordings")` (durable) | newest first, 50 per session, same pruning. Subagent sessions share their parent's list |
-| Phase, meter level, spinner frame, sidebar count, `busy`, `ready`, options | TUI `storage.memory("opencode-stt")` | Survives hot reloads, gone when the TUI exits |
-| Recorder, `take` | closures in `createPipeline` | |
+| Plugin options | server (`parseOptions(ctx.options)`) | Reach clients through RPC `config` and the `state` payload (`options`) |
+| `settings` overrides | server `ctx.storage` key `dictation:settings` | Only keys the user changed; `settings()` = `defaults(options)` + overrides. Empty `speechModel` = platform default. Shared by the TUI and the desktop |
+| Cost per root session | server `dictation:cost` | `{ [rootID]: CostTotal }`, least recently used first, pruned to 200 |
+| Recordings per root session | server `dictation:recordings` | newest first, 50 per session, same pruning. `adopt` moves the home screen's to the new chat |
+| Take, engine, phase, `busy`, `ready` | server memory (`globalThis.__opencodeSttServer`) | One take server-wide; gone on a server restart |
+| TUI: `footerIcon` | TUI `storage.store("local")` | The only setting kept per terminal UI |
+| Desktop: `micId`, `hideIdle` | GUI `Store.global("prefs")` | Per desktop app (the microphone is that machine's) |
+| TUI mirror of the server | TUI `storage.memory("opencode-stt")` | `ServerState` per session, phase, level, frame |
 | Normalizer state | `globalThis.__opencodeStt` | See above |
-| Audio | **nowhere** | sox -> memory -> sidecar stdin. Never written to disk |
+| Audio | **nowhere** | microphone -> RPC -> sidecar stdin. Never written to disk |
 | Python environments | `~/.local/share/opencode-stt/venv-mlx`, `venv-sherpa` | `dataDir()`; marker `.stt-ready` |
 | Models | MLX: `~/.cache/huggingface/hub`; sherpa: `~/.local/share/opencode-stt/models` (or `modelsDir`) | The sidecar runs with `HF_HUB_OFFLINE=1` and gets the snapshot folder |
 | Logs | `~/.local/state/opencode-stt/plugin.log` | Latest 1000 lines |
 
-`resetSettings()` empties `overrides`; `changedSettings()` diffs `settings()`
-against `defaults(ui.options)`.
+**RPC replies and events must be plain JSON.** A field set to `undefined` (for instance `Recording.raw`) fails the whole
+call with `rpc.invalid_output`; `index.ts` runs every reply and event through `json()`. Keep it that way for new methods.
 
-Why the TUI owns settings and cost instead of the server (as auto-mode does):
-recording, the engines and the pickers are TUI-only, the reviewer model travels in
-each `normalize` call, and the durable stores need no RPC round trips.
+## Client <-> server
 
-## TUI <-> server
+| Method | Does |
+|---|---|
+| `config` | the parsed `Options` |
+| `state {sessionID}` | `ServerState`: phase, settings, models (with `installed`), recordings, cost |
+| `start {sessionID}` | begins a take; `{ ok, takeId }`, or `{ ok: false, busy }` when another window records |
+| `audio {takeId, pcm}` | one base64 block; also the heartbeat |
+| `finish {takeId}` | flushes, reviews, returns `{ ok, text, recording }` |
+| `cancel {takeId}` | drops the take |
+| `install {id}`, `setSetting`, `resetSettings`, `removeRecording`, `markInserted`, `fail`, `adopt` | as named |
+| `normalize` | the review call itself (the server also calls it directly) |
 
-| Method | Does | Called by |
-|---|---|---|
-| `config` | the parsed `Options` | `state.loadConfig()` at setup |
-| `normalize {sessionID, model, text, context?, title}` | `{ text, usage }` or `{ error }` | `pipeline.review` |
-
-- The TUI does not receive plugin options. `loadConfig` retries with a growing
-  delay while the RPC is `rpc.unavailable`, up to 8 times. Until it succeeds the TUI
-  runs on `parseOptions(undefined)` defaults.
-- RPC calls pass `{ location }` (`state.location()`).
-- Cost is charged to the **root** session.
+Events: `status` (phase, ready, busy, takeId, sessionID), `text` (`takeId`, the text the prompt should show; `failed` /
+`aborted` end the take), `changed` (re-read `state`). Event subscriptions are live only: a client re-reads `state` on
+start and on `changed`. Other windows follow `status` (the TUI shows only the transcribing/reviewing phases, the desktop
+pill says "recording elsewhere"), they never act on another window's `text`.
 
 ## The UI
 

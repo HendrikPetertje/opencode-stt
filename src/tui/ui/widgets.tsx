@@ -7,6 +7,7 @@
  *     fix login
  *
  *   🎤 ████▌····· 0:07          far left of the bottom bar while recording: a level bar that only grows to the right, then the time
+ *   🎤                          far left while idle (setting "Footer mic icon"): click to record
  */
 import { usePlugin } from "@opencode/plugin/tui";
 import { TextAttributes } from "@opentui/core";
@@ -126,17 +127,17 @@ export function RecordingStatus(props: WidgetProps) {
 }
 
 /**
- * After the other items of the bottom bar: a small microphone while idle and a spinner while the recording is
- * worked on. Only when there is no sidebar to say so (and in a new chat, which has none).
+ * Far left of the bottom bar, next to the recording status (they never show together): a small microphone while idle
+ * (click it to start recording) and a spinner while the recording is worked on. Only an icon: the footer is tight.
+ * The "Footer mic icon" setting turns it off; the sidebar widget stays.
  */
 export function FooterIcon(props: WidgetProps) {
   const { state, actions } = props;
   const { ui } = state;
-  const sessionID = () => state.viewSession() ?? props.sessionID;
   const working = () => ui.phase === "transcribing" || ui.phase === "reviewing";
   return (
-    <Show when={ui.sidebars === 0 && ui.phase !== "recording"}>
-      <box flexDirection="row" flexShrink={0} onMouseUp={() => actions.open(sessionID())}>
+    <Show when={state.settings().footerIcon !== false && ui.phase !== "recording"}>
+      <box flexDirection="row" flexShrink={0} onMouseUp={() => (working() ? undefined : actions.record())}>
         <text fg={(working() ? COLOR.gold : COLOR.muted) as any}>{working() ? SPINNER[ui.frame % SPINNER.length] : ICON.mic}</text>
       </box>
     </Show>

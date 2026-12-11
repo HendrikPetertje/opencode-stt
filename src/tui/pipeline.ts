@@ -1,64 +1,40 @@
 /**
- * Record -> speech engine -> prompt, live. sox's samples go straight to the sidecar; the text it writes appears in the
- * prompt while you speak. Finished sentences can be reviewed by a model on the way (the optional review step), and the
- * last sentences once more when you stop. One recording at a time; the text goes to the session the recording was
- * started in. Every outcome, success or failure, becomes a `Recording` in the session's list: the sidebar and the
- * modal show it, so nothing in here toasts about background work.
+ * Record -> server -> prompt, live. sox's samples are pushed to the server, which runs the speech engine and the
+ * review and remembers every outcome (the sidebar and the modal show its recordings); this file owns only what has to
+ * happen on this machine: the microphone and the prompt. The text the server reports while you speak is written into
+ * the prompt. One recording at a time.
  */
-import { engineSupported, modelById, RUNTIMES, type SttModel } from "../shared/models.ts";
-import type { NormalizeReply } from "../shared/protocol.ts";
 import { REASON } from "../shared/recording.ts";
-import { applyReview, joinText, planReview, takeCompleted, type ReviewPlan } from "../shared/review.ts";
-import { speechModelId } from "../shared/settings.ts";
-import { sidecarArgs } from "../shared/sidecar.ts";
 import { logError } from "../system/log.ts";
 import { insertIntoComposer, type Insertion } from "./composer.ts";
-import { detectBackend, missingTool } from "./engine/devices.ts";
-import { Live } from "./engine/live.ts";
-import { Recorder } from "./engine/recorder.ts";
-import { modelPath, runtimeReady } from "./engine/installed.ts";
-import { downloadModel, installRuntime } from "./engine/runtime.ts";
+import { detectBackend, missingTool } from "../engine/devices.ts";
+import { Recorder } from "../engine/recorder.ts";
 import { HOME_KEY, type State } from "./state.ts";
 
 type Delivery = "prompt" | "send";
 
-/** Everything about the recording in progress. */
+/** Everything about the recording in progress on this side. */
 interface Take {
+  id: string;
   sessionID: string;
   at: number;
-  live: Live;
-  /** The speech model's text so far, as it last reported it. */
-  heard: string;
-  /** How many of its sentences are in `committed`. */
-  taken: number;
-  /** Finished sentences, with the reviewer's corrections applied. */
-  committed: string;
-  /** The sentence still being spoken. */
-  tail: string;
+  bytes: number;
+  /** Audio blocks go to the server one after the other, so they arrive in order. */
+  sending: Promise<unknown>;
   /** What the prompt holds, while we are still allowed to rewrite it. */
   insertion?: Insertion;
   /** The prompt was edited (or the text could not be placed): stop rewriting it. */
   detached: boolean;
-  reviewing: boolean;
-  /** More finished sentences arrived while a review was out. */
-  stale: boolean;
-  /** Reviews that went wrong, so the recording can say its text is unreviewed. */
-  reviewFailed: boolean;
+  /** The last text the server reported. */
+  text: string;
   cancelled: boolean;
 }
 
 export function createPipeline(state: State) {
-  const { context, ui, setUi, settings, save, toast, setPhase } = state;
+  const { context, ui, settings, toast, setPhase } = state;
   const backend = detectBackend();
   const recorder = new Recorder();
   let take: Take | undefined;
-
-  const modelInUse = (): SttModel | undefined => modelById(speechModelId(settings(), process.platform, process.arch));
-
-  const failed = (sessionID: string, at: number, durationMs: number, label: string, detail: string) =>
-    void state.addRecording(sessionID, { at, durationMs, ok: false, label, detail });
-
-  const reviewEnabled = (): boolean => settings().review && !!settings().model;
 
   // ---------------------------------------------------------------- the prompt
 
@@ -74,152 +50,60 @@ export function createPipeline(state: State) {
     current.insertion = insertIntoComposer(context.renderer, text);
   };
 
-  const render = (current: Take) => show(current, joinText(current.committed, current.tail));
-
-  // ---------------------------------------------------------------- review
-
-  /** One reviewer call over the last sentences; the answer is applied if that text is still what it was. */
-  const review = async (current: Take, plan: ReviewPlan): Promise<string | undefined> => {
-    const options = settings();
-    try {
-      const reply = (await state.rpc().normalize(
-        {
-          sessionID: current.sessionID === HOME_KEY ? undefined : current.sessionID,
-          model: options.model,
-          text: plan.target,
-          context: plan.context || undefined,
-          title: current.sessionID === HOME_KEY ? undefined : context.data.session.get(current.sessionID)?.title,
-        },
-        { location: state.location() },
-      )) as NormalizeReply;
-      if ("text" in reply) {
-        state.addCost(current.sessionID, reply.usage ?? undefined);
-        return reply.text;
-      }
-      logError("review", reply.error);
-    } catch (error) {
-      logError("tui review", error);
-    }
-    state.addCost(current.sessionID, undefined);
-    current.reviewFailed = true;
-    return undefined;
-  };
-
-  const reviewOnce = async (current: Take): Promise<void> => {
-    const plan = planReview(current.committed, settings().reviewWindow);
-    if (!plan) return;
-    const answer = await review(current, plan);
-    if (answer === undefined || current.cancelled) return;
-    const next = applyReview(current.committed, plan, answer);
-    if (next !== undefined) current.committed = next;
-  };
-
-  /** While you speak: whenever sentences were finished, review the last ones; at most one call at a time. */
-  const reviewLive = async (current: Take) => {
-    if (current.reviewing) {
-      current.stale = true;
-      return;
-    }
-    current.reviewing = true;
-    try {
-      do {
-        current.stale = false;
-        await reviewOnce(current);
-        render(current);
-      } while (current.stale && !current.cancelled);
-    } finally {
-      current.reviewing = false;
-    }
-  };
-
-  const idle = async (current: Take) => {
-    while (current.reviewing) await new Promise((resolve) => setTimeout(resolve, 50));
-  };
-
-  // ---------------------------------------------------------------- hearing
-
-  /** New text from the speech model: finished sentences are committed, the rest is the tail. */
-  const hear = (current: Take, text: string) => {
-    current.heard = text;
-    const found = takeCompleted(text);
-    if (found.done.length < current.taken) return;
-    const fresh = found.done.slice(current.taken);
-    current.tail = found.tail;
-    if (fresh.length > 0) {
-      current.taken = found.done.length;
-      current.committed = joinText(current.committed, fresh.join(" "));
-      if (reviewEnabled()) void reviewLive(current);
-    }
-    render(current);
-  };
+  state.listen("text", (data) => {
+    const current = take;
+    if (!current || current.cancelled || data?.takeId !== current.id) return;
+    // The server ended the take (the engine failed, or it stopped hearing from us): stop recording here too.
+    if (data.failed || data.aborted) return cancel();
+    current.text = String(data.text ?? "");
+    show(current, current.text);
+  });
 
   // ---------------------------------------------------------------- start
 
-  const start = () => {
+  const start = async () => {
     const sessionID = state.viewSession();
     if (!sessionID) return toast("Open a session or the home screen before using voice input", "warning");
     const now = Date.now();
     const missing = missingTool();
-    if (missing) return failed(sessionID, now, 0, missing.label, missing.detail);
+    if (missing) return state.fail(sessionID, now, 0, missing.label, missing.detail);
 
-    const model = modelInUse();
-    if (!model) return failed(sessionID, now, 0, REASON.noModel, `Unknown speech model ${settings().speechModel}. Open the voice settings (${ui.options.keybind}) to pick one.`);
-    if (!engineSupported(model.engine, process.platform, process.arch)) {
-      return failed(sessionID, now, 0, REASON.noEngine, `${RUNTIMES[model.engine].label} does not run on this machine. Pick another model in the voice settings (${ui.options.keybind}).`);
+    setPhase("recording");
+    let reply: any;
+    try {
+      reply = await state.rpc().start({ sessionID: state.rootOf(sessionID) });
+    } catch (error) {
+      logError("tui start", error);
+      setPhase("idle");
+      return toast(`Couldn't start: ${(error as Error)?.message ?? error}`, "error");
     }
-    if (!runtimeReady(model.engine)) {
-      return failed(sessionID, now, 0, REASON.noEngine, `${RUNTIMES[model.engine].label} is not installed. Open the voice settings (${ui.options.keybind}), pick the speech model to install it.`);
+    if (!reply?.ok) {
+      // Otherwise the server already recorded why (no model, not installed, …) as a failed recording.
+      setPhase("idle");
+      if (reply?.busy) toast(String(reply.error), "warning");
+      return;
     }
-    const path = modelPath(model, ui.options.modelsDir);
-    if (!path) return failed(sessionID, now, 0, REASON.noModel, `${model.label} is not downloaded. Open the voice settings (${ui.options.keybind}) to download it.`);
-
-    const { chunkMs, language } = settings();
-    const current: Take = {
-      sessionID,
-      at: now,
-      live: new Live({
-        engine: model.engine,
-        args: sidecarArgs(model, { path, chunkMs, language }),
-        onReady: () => setUi((draft) => void (draft.ready = true)),
-        onPartial: (text) => hear(current, text),
-        onFailure: (message) => {
-          // The words heard so far stay in the prompt; the failure is the recording's outcome.
-          logError("speech engine", message);
-          if (take !== current || ui.phase !== "recording") return;
-          take = undefined;
-          recorder.cancel();
-          setPhase("idle");
-          failed(sessionID, now, Date.now() - now, REASON.engine, message);
-        },
-      }),
-      heard: "",
-      taken: 0,
-      committed: "",
-      tail: "",
-      detached: false,
-      reviewing: false,
-      stale: false,
-      reviewFailed: false,
-      cancelled: false,
-    };
+    const current: Take = { id: reply.takeId, sessionID, at: now, bytes: 0, sending: Promise.resolve(), detached: false, text: "", cancelled: false };
     take = current;
-    setUi((draft) => void (draft.ready = false));
-    current.live.start();
     recorder.start({
       backend,
       mic: settings().mic || undefined,
-      onAudio: (pcm) => current.live.write(pcm),
+      onAudio: (pcm) => {
+        current.bytes += pcm.length;
+        const block = Buffer.from(pcm).toString("base64");
+        current.sending = current.sending.then(() => state.rpc().audio({ takeId: current.id, pcm: block }).catch(() => {}));
+      },
       onLevel: state.pushLevel,
       onFailure: (message) => {
         if (take !== current || ui.phase !== "recording") return;
         take = undefined;
-        current.live.kill();
+        current.cancelled = true;
         current.insertion?.remove();
+        void state.rpc().cancel({ takeId: current.id }).catch(() => {});
         setPhase("idle");
-        failed(sessionID, now, Date.now() - now, REASON.mic, message);
+        state.fail(sessionID, now, Date.now() - now, REASON.mic, message);
       },
     });
-    setPhase("recording");
   };
 
   // ---------------------------------------------------------------- stop
@@ -245,91 +129,43 @@ export function createPipeline(state: State) {
   const finish = async (how: Delivery) => {
     const current = take;
     if (!current) return setPhase("idle");
-    const { sessionID, at } = current;
+    take = undefined;
     setPhase("transcribing");
     try {
-      const seconds = await recorder.stop();
-      const durationMs = Math.round(seconds * 1000) || Date.now() - at;
-      if (seconds === 0) {
-        current.live.kill();
+      // sox flushes its last samples before this resolves, so everything recorded was handed on.
+      await recorder.stop();
+      await current.sending;
+      const reply = (await state.rpc().finish({ takeId: current.id })) as { ok: boolean; text?: string; recording?: { id: string } };
+      if (!reply?.ok || !reply.text) {
         current.insertion?.remove();
-        return failed(sessionID, at, durationMs, REASON.noAudio, "No audio was captured: sox may have failed to open the microphone");
+        return;
       }
-      // The sidecar flushes the model; the final text is what it ends up with.
-      const ended = await current.live.finish();
-      if ("error" in ended) logError("speech engine (finish)", ended.error);
-      const heard = ("text" in ended ? ended.text : current.heard).trim();
-      if (!heard) {
-        current.insertion?.remove();
-        if ("error" in ended) return failed(sessionID, at, durationMs, REASON.engine, ended.error);
-        return failed(sessionID, at, durationMs, REASON.noSpeech, "The speech engine heard no speech in the recording.");
-      }
-
-      // Everything heard counts now, the unfinished sentence too.
-      const found = takeCompleted(heard);
-      const fresh = found.done.slice(current.taken);
-      current.committed = joinText(joinText(current.committed, fresh.join(" ")), found.tail);
-      current.tail = "";
-      current.heard = heard;
-      render(current);
-
-      if (reviewEnabled()) {
-        setPhase("reviewing");
-        await idle(current);
-        await reviewOnce(current);
-      }
-      const text = current.committed;
-      const inserted = await deliver(current, text, how);
-      state.addCost(sessionID, "none");
-      state.addRecording(sessionID, {
-        at,
-        durationMs,
-        ok: true,
-        label: current.reviewFailed ? "raw text" : "success",
-        text,
-        raw: text === heard ? undefined : heard,
-        inserted,
-      });
+      const inserted = await deliver(current, reply.text, how);
+      if (inserted && reply.recording?.id) state.markInserted(current.sessionID, reply.recording.id);
     } catch (error) {
       logError("tui pipeline", error);
-      failed(sessionID, at, Date.now() - at, REASON.error, (error as Error).message);
+      state.fail(current.sessionID, current.at, Date.now() - current.at, REASON.error, (error as Error).message);
     } finally {
       current.cancelled = true;
-      current.live.kill();
-      if (take === current) take = undefined;
       setPhase("idle");
     }
   };
 
   // ---------------------------------------------------------------- install
 
-  /** Installs what a model needs, in order: its engine's environment, then the model files. */
+  /** Installs what a model needs, on the server, in order: its engine's environment, then the model files. */
   const install = async (id: string) => {
-    const model = modelById(id);
+    const model = state.models().find((item) => item.id === id);
     if (!model || ui.busy) return;
-    setUi((draft) => void (draft.busy = model.label));
+    toast(`Installing ${model.label} (${model.size})…`);
     try {
-      if (!runtimeReady(model.engine)) {
-        toast(`Installing ${RUNTIMES[model.engine].label}…`);
-        const engine = await installRuntime(model.engine);
-        if ("error" in engine) {
-          logError(`install ${model.engine}`, engine.error);
-          return toast(`Install failed: ${engine.error}`, "error");
-        }
-      }
-      if (!modelPath(model, ui.options.modelsDir)) {
-        toast(`Downloading ${model.label} (${model.size})…`);
-        const downloaded = await downloadModel(model, ui.options.modelsDir);
-        if ("error" in downloaded) {
-          logError(`download ${id}`, downloaded.error);
-          return toast(`Download failed: ${downloaded.error}`, "error");
-        }
-      }
-      save("speechModel", id);
+      const reply = (await state.rpc().install({ id })) as { ok: boolean; error?: string };
+      if (!reply?.ok) return toast(reply?.error ?? "Install failed", "error");
       toast(`${model.label} is ready and selected`, "success");
-    } finally {
-      setUi((draft) => void (draft.busy = ""));
+    } catch (error) {
+      toast(`Install failed: ${(error as Error)?.message ?? error}`, "error");
     }
+    void state.refresh(state.viewSession());
   };
 
   /** Puts a finished recording's text into the prompt, on request (a click or a key). */
@@ -345,22 +181,22 @@ export function createPipeline(state: State) {
     return true;
   };
 
-  const cancel = () => {
+  function cancel() {
     const current = take;
     if (ui.phase !== "recording" || !current) return;
     take = undefined;
     current.cancelled = true;
     recorder.cancel();
-    current.live.kill();
+    void state.rpc().cancel({ takeId: current.id }).catch(() => {});
     current.insertion?.remove();
     setPhase("idle");
-  };
+  }
 
   return {
     /** The record key: starts a recording, or stops it and leaves the text in the prompt. */
     record: () => {
       if (ui.phase === "recording") return void finish("prompt");
-      if (ui.phase === "idle") start();
+      if (ui.phase === "idle") void start();
     },
     /** Stops the recording and sends the transcript without editing. */
     submit: () => {
@@ -371,9 +207,11 @@ export function createPipeline(state: State) {
     insertRecording,
     dispose: () => {
       const current = take;
-      if (current) current.cancelled = true;
+      if (current) {
+        current.cancelled = true;
+        void state.rpc().cancel({ takeId: current.id }).catch(() => {});
+      }
       recorder.cancel();
-      current?.live.kill();
     },
   };
 }

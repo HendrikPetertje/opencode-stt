@@ -7,10 +7,13 @@ streaming model that writes its own punctuation and capitalization), and a model
 from your own OpenCode providers can optionally review the sentences as they
 finish. Only speech-to-text: there is no text-to-speech.
 
-Recording and the speech engine run in the TUI. The review goes through the
-server half, the same way [auto-mode](../auto-mode/README.md) calls its
-reviewer, so it uses whatever providers you have configured (GitHub Copilot,
-Anthropic, a local model...) and no extra API key.
+The speech engine, the review and everything remembered (settings, recordings,
+cost) live on the OpenCode server, shared by the terminal UI and the desktop
+app. Each of them only captures the microphone and writes into its own prompt. The
+review goes through the server half, the same way [auto-mode](../auto-mode/README.md)
+calls its reviewer, so it uses whatever providers you have configured (GitHub
+Copilot, Anthropic, a local model...) and no extra API key. Only one window records
+at a time; a window that stops sending audio is dropped after a few seconds.
 
 Based on [renjfk/opencode-voice](https://github.com/renjfk/opencode-voice)
 (MIT): the sox recording and the review prompt come from there. The previous
@@ -224,6 +227,35 @@ recordings. Settings are remembered across sessions and projects. Only what you
 change is stored; everything else follows the plugin options, so changing an
 option affects every setting you have not touched.
 
+## Desktop app
+
+The plugin has a part for OpenCode Desktop (`gui.tsx`, the `./gui-experimental` export). It records from the
+microphone of the desktop window (macOS asks for permission once) and streams it to the server:
+
+- **Header mic:** opens the **Voice** tab in the side region: the session's recordings (click one to expand it, then
+  insert, copy or delete) and a sticky **settings** button.
+- **Settings dialog:** speech model (installable), language, chunk size, microphone, review on/off, review window,
+  reviewer model, and **Dictate button** (show the button above the prompt while idle; it always shows while
+  recording). The settings are shared with the terminal UI, except the microphone and the button, which are per app.
+- **Pill above the prompt:** **Dictate** starts a recording. While recording it shows the animation and a clock;
+  hover the animation for a red stop button. "recording elsewhere" means another window is recording.
+- **Keys:** `ctrl+r` start/stop, `<leader>r` stop, `<leader>v` open the tab (the same options as the terminal; leader
+  `ctrl+o`, option `leader`), and `/voice`. No dictation on the start screen: it has no prompt to write into yet.
+
+Build it once (the bundle is not committed, `dist/` is ignored):
+
+```bash
+cd ~/.config/opencode/configured-plugins/opencode-stt
+podman run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out docker.io/library/node:24 sh -c \
+  'mkdir /app && cd /app && cp -r /src/* . && npm i --silent @opencode/plugin@latest vite@7 vite-plugin-solid@2 solid-js@1.9 effect \
+   && npx vite build && cp dist/gui-experimental.cjs /out/'
+```
+
+Then restart OpenCode once so its background service offers the desktop part (`opencode api get /api/plugin` lists
+`"gui": true`).
+
+The terminal also has a **Footer mic icon** setting (on by default): a mic at the left of the footer; click to record.
+
 ## Speech models
 
 Two engines run the same Nemotron streaming model (the picker groups the models by engine and says what each runs on). Each gets its own Python
@@ -291,6 +323,7 @@ All optional. The modal's choices override all but the keys and `prompt`.
 | `recordKeybind` | `ctrl+r` | Record / stop |
 | `submitKeybind` | `<leader>r` | Stop and send |
 | `enterSends` | `true` | Enter also stops and sends, but only while recording |
+| `leader` | `ctrl+o` | Desktop app only: the leader chord for `<leader>` keys (the terminal uses `cli.json`) |
 
 ## Troubleshooting
 

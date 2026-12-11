@@ -2,11 +2,11 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { repoCacheName, type Engine, type SttModel } from "../../shared/models.ts";
-import { sherpaFolder } from "../../shared/sidecar.ts";
-import { dataDir, expandHome, huggingFaceHome } from "../../system/paths.ts";
+import { repoCacheName, type Engine, type SttModel } from "../shared/models.ts";
+import { sherpaFolder } from "../shared/sidecar.ts";
+import { dataDir, expandHome, huggingFaceHome } from "../system/paths.ts";
 
-export const sidecarScript = fileURLToPath(new URL("../../../sidecar/stt_sidecar.py", import.meta.url));
+export const sidecarScript = fileURLToPath(new URL("../../sidecar/stt_sidecar.py", import.meta.url));
 
 export const READY_MARK = ".stt-ready";
 
