@@ -227,6 +227,11 @@ export function createPipeline(state: State) {
   /** `send`: the text straight to the session. `prompt`: it stays in the prompt. */
   const deliver = async (current: Take, text: string, how: Delivery): Promise<boolean> => {
     if (how === "send" && current.sessionID !== HOME_KEY) {
+      // The prompt can hold text typed before dictating: submit the prompt itself so that text goes along.
+      if (current.insertion && !current.detached && current.insertion.replace(text)) {
+        context.keymap.dispatch("prompt.submit");
+        return true;
+      }
       if (!current.detached) current.insertion?.remove();
       await context.client.session.prompt({ sessionID: current.sessionID, text });
       return true;

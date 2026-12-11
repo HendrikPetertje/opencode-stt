@@ -169,8 +169,11 @@ changed it); a failure has a short `label` from `REASON` and the full `detail`.
    silence and steps until the model is empty. An engine error with words already
    heard still delivers those words. Then everything heard is committed (the tail
    too), phase `reviewing` waits for a live review in flight and runs one more
-   `reviewOnce`, and `deliver`: `send` -> remove the live text and
-   `client.session.prompt`; `prompt` -> `Insertion.replace(text)` (false = detached
+   `reviewOnce`, and `deliver`: `send` -> `Insertion.replace(text)` and then
+   `keymap.dispatch("prompt.submit")`, so the whole prompt goes (text typed before
+   dictating included); when that is not possible (no insertion, or detached) the live
+   text is removed and the dictation alone goes through `client.session.prompt`;
+   `prompt` -> `Insertion.replace(text)` (false = detached
    = `inserted: false`, the user clicks the recording to insert it).
 6. `install(id)`: the picker's confirm runs it. If the engine is not ready:
    `installRuntime` (uv venv + `uv pip install`, or python venv + pip; marker file
@@ -328,8 +331,9 @@ each `normalize` call, and the durable stores need no RPC round trips.
   a second layer in `commands.ts` (priority 100, `enabled` only while
   `ui.phase === "recording"` and the `enterSends` setting is on) that runs `submit`;
   whether it beats the prompt's own Enter handling is unverified in a running OpenCode.
-  `submit` sends **only the dictated text** (the live text is taken out of the prompt
-  first), not what was already in the prompt.
+  `submit` submits the prompt as it shows (what was typed before dictating plus the
+  dictation) through `prompt.submit`. Only the fallback (prompt edited during the take,
+  or nothing was inserted) sends the dictated text alone.
 
 ## Testing
 
