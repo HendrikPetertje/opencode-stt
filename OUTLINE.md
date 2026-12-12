@@ -23,11 +23,27 @@ An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x) with three halves loaded fr
     `pipeline.ts` records, pushes audio and inserts text (`composer.ts`). The only setting it keeps itself is
     `footerIcon` (TUI durable storage).
   - **Desktop** (`gui.tsx`): records with the browser microphone (`getUserMedia`, ScriptProcessor at 16 kHz) and has
-    its own `prefs` store (`micId`, `hideIdle`). Header mic button -> Voice tab in the side region (recordings,
-    sticky settings button); settings dialog; a `ComposerPill` above the prompt (start, then animation + clock, red
-    stop on hover of the icon, via a `:hover` rule inside the animated SVG); `<leader>`/`ctrl+r` keys through
-    `src/gui/leader.ts` (leader chord `ctrl+o`, option `leader`). No dictation on the home screen: the window has no
-    composer there.
+    its own `prefs` store (`micId`, `hideIdle`, `chime`). Header mic button -> Voice tab in the side region
+    (recordings, sticky settings button); the header button shows only while `hideIdle` is on (otherwise the pill's
+    gear is the way in); settings dialog; a `ComposerPill` above the prompt (start, then animation + clock, red
+    stop on hover of the icon, via a `:hover` rule inside the animated SVG; while the model loads or the take is
+    finishing/reviewing an orange `spinner.svg` icon, the clock resting at 0:00 until `ready`); `<leader>`/`ctrl+r` keys through
+    `src/gui/leader.ts` (leader chord `ctrl+o`, option `leader`). Home screen: no composer and no pill, so
+    `HomeDictate` (slot `window.bottom`, `position: fixed`; `HOME_BUTTON` sets the offset) draws a Dictate button (always
+    the full label, `hideIdle` is ignored there) with a settings gear that fades in beside it on hover. An invisible
+    hit area (`inset` on the `z-index: -1` div) keeps the hover alive around the button and the gear. A Home take is
+    filed under `home` and nothing is typed; the first chat not in `homeSeen` (the sessions that existed when the take
+    ended) adopts it (`adopt`), and the user inserts it from that chat's Voice tab. While loading, finishing or reviewing
+    the Home button crossfades the recording animation and an orange spinner (`StateIcon`).
+    **Gear in a chat**: a pill (`ComposerPill`) can hold no second icon and has no hover, so `SessionGear` (same slot)
+    finds the host's pill button in the DOM (`PILL_SELECTOR` + `aria-label` "Start dictating", i.e. the pill's
+    `title`) and floats a gear beside it while the pointer is within 16px above / 76px right of it. Both gears are only
+    shown while idle and fade out the moment a take starts. It depends on the host's pill markup: re-check after
+    OpenCode upgrades, and change the pill's idle `title` only together with `PILL_SELECTOR`.
+    **Sounds**: `src/gui/sounds/start.wav` / `stop.wav` (generated, inlined into the build with `?inline`), played with
+    an `Audio` element inside the click or key press (browsers block audio created after an await). The start sound is
+    awaited before the microphone opens so it is not recorded; the stop sound plays after `capture.stop()`. The
+    `chime` pref (settings dialog "Start and stop sounds", default on) switches both.
 - **Sidecar**: stdin = raw 16 kHz mono s16le PCM, stdout = JSON lines (`ready`, `partial`, `final`, `error`), see
   `src/shared/sidecar.ts`. Closing stdin is the stop signal: the sidecar feeds the model 2 s of silence until everything
   is flushed, then writes `final`. Engines: `sherpa` (sherpa-onnx, CPU) and `mlx` (mlx-audio, Apple GPU).
@@ -89,7 +105,8 @@ src/system/       Node-only helpers: log.ts, paths.ts (stateDir, dataDir, huggin
 src/engine/       Node processes and files, no UI: recorder (sox, TUI), live (the sidecar process), runtime (uv/pip
                   installs, model downloads), installed (where things are on disk), devices, log-folder
 src/server/       server only: dictation.ts (engine + review + stores), normalizer.ts, prompt-file.ts
-src/gui/          desktop only: icons (mic.svg, recording.svg), leader.ts (leader-key shortcuts)
+src/gui/          desktop only: icons (mic.svg, recording.svg, spinner.svg), sounds (start.wav, stop.wav), leader.ts (leader-key
+                  shortcuts)
 src/tui/          TUI only
   state.ts        thin client of the server: per-session `ServerState`, meter level, toasts, `footerIcon`
   pipeline.ts     records with sox, pushes audio, writes the server's text into the prompt, delivers it
@@ -263,7 +280,7 @@ speech model's text.
 | Recordings per root session | server `dictation:recordings` | newest first, 50 per session, same pruning. `adopt` moves the home screen's to the new chat |
 | Take, engine, phase, `busy`, `ready` | server memory (`globalThis.__opencodeSttServer`) | One take server-wide; gone on a server restart |
 | TUI: `footerIcon` | TUI `storage.store("local")` | The only setting kept per terminal UI |
-| Desktop: `micId`, `hideIdle` | GUI `Store.global("prefs")` | Per desktop app (the microphone is that machine's) |
+| Desktop: `micId`, `hideIdle`, `chime` | GUI `Store.global("prefs")` | Per desktop app (the microphone is that machine's) |
 | TUI mirror of the server | TUI `storage.memory("opencode-stt")` | `ServerState` per session, phase, level, frame |
 | Normalizer state | `globalThis.__opencodeStt` | See above |
 | Audio | **nowhere** | microphone -> RPC -> sidecar stdin. Never written to disk |
@@ -407,6 +424,11 @@ Test audio: `say -v Samantha -o t.aiff "..."` and
 
 ## Known gaps
 
+- The session gear on a chat's pill is positioned from the host's DOM (`PILL_SELECTOR`); a pill aligned to the
+  window's right edge is not handled (the gear would land beyond it).
+- The Home button's place (`HOME_BUTTON`, centred, 170px from the bottom) is a guess: the plugin API gives no Home
+  slot or prompt position. Check it after OpenCode upgrades. Draft sessions (no session either) show it too. The
+  gui build (`dist/`, gitignored) is not type-checked by vite; it was built in a podman node:22 container.
 - Inserting into the prompt depends on the prompt having focus and being an
   `insertText`-capable renderable. Checked by type only (no OpenTUI in the test
   setup); verify after OpenCode upgrades. When it fails the recording stays in the

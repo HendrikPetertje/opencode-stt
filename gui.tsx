@@ -4,11 +4,13 @@
  * speak. There is no Node here: everything else goes through the RPC in src/rpc.ts.
  *
  *  - header button: opens the Voice tab in the side region (recordings, a settings button at the bottom)
+ *  - Home screen: a Dictate button above the prompt (no composer there; the first chat adopts the recording), with a
+ *    settings gear on hover
  *  - pill above the prompt: starts a recording; while recording it shows the animation and a clock, and hovering the
  *    animation turns it into a red stop button
  */
 import { Schema } from "effect";
-import { createEffect, createSignal, For, on as track, Show } from "solid-js";
+import { createEffect, createSignal, For, Match, on as track, onCleanup, Show, Switch } from "solid-js";
 import { Command, ComposerPill, MenuItem, Panel, Plugin, Slot, Store, type MountedSession, type PanelTab } from "@opencode/plugin/gui";
 import { costLine, clip, clock, timeOfDay } from "./src/shared/format.ts";
 import { LANGUAGES } from "./src/shared/languages.ts";
@@ -22,6 +24,9 @@ import { installLeader } from "./src/gui/leader.ts";
 import { Stt } from "./src/rpc.ts";
 import mic from "./src/gui/icons/mic.svg?raw";
 import recording from "./src/gui/icons/recording.svg?raw";
+import spinner from "./src/gui/icons/spinner.svg?raw";
+import startSound from "./src/gui/sounds/start.wav?inline";
+import stopSound from "./src/gui/sounds/stop.wav?inline";
 
 type Phase = "idle" | "recording" | "transcribing" | "reviewing";
 interface ModelInfo {
@@ -109,12 +114,36 @@ async function openMicrophone(deviceId: string, onBlock: (pcm: Uint8Array) => vo
   };
 }
 
+/**
+ * Plays a short sound right away (inside the click or key press, where the browser allows audio) and returns a promise
+ * that settles when it has finished. The start sound is awaited before the microphone opens, so it is not recorded.
+ */
+function playSound(url: string): Promise<void> {
+  return new Promise((done) => {
+    try {
+      const audio = new Audio(url);
+      audio.volume = 0.6;
+      audio.onended = () => done();
+      audio.onerror = () => done();
+      void audio.play().catch((error) => {
+        console.warn("opencode-stt: sound failed", error);
+        done();
+      });
+      setTimeout(done, 1000);
+    } catch (error) {
+      console.warn("opencode-stt: sound failed", error);
+      done();
+    }
+  });
+}
+
 export default Plugin.define({
-  icons: { mic, recording },
-  stores: { prefs: Store.global(Schema.Struct({ micId: Schema.String, hideIdle: Schema.optional(Schema.Boolean) }), { micId: "", hideIdle: false }) },
+  icons: { mic, recording, spinner },
+  stores: { prefs: Store.global(Schema.Struct({ micId: Schema.String, hideIdle: Schema.optional(Schema.Boolean), chime: Schema.optional(Schema.Boolean) }), { micId: "", hideIdle: false, chime: true }) },
   setup(ctx) {
     const [store, update] = ctx.storage.memory("opencode-stt", { initial: { states: {} as Record<string, ServerState>, now: Date.now(), startedAt: 0, mine: "" } });
     const rpc = () => ctx.client.rpc(Stt) as any;
+    const chimeOn = () => ctx.stores.prefs.value.chime !== false;
     const key = (session: MountedSession | undefined) => session?.id ?? "home";
 
     const apply = (session: MountedSession | undefined, state: ServerState) => update((d) => void (d.states[key(session)] = state));
@@ -133,7 +162,7 @@ export default Plugin.define({
 
     interface Take {
       takeId: string;
-      session: MountedSession;
+      session: MountedSession | undefined;
       base: string;
       lastWritten: string | undefined;
       detached: boolean;
@@ -141,6 +170,8 @@ export default Plugin.define({
       capture?: Awaited<ReturnType<typeof openMicrophone>>;
     }
     let take: Take | undefined;
+    /** Sessions that existed when a Home recording ended; a chat that is not among them adopts the recording. */
+    let homeSeen: Set<string> | undefined;
     const composerOf = () => ctx.screen.current()?.composer;
 
     const onText = (data: any) => {
@@ -159,14 +190,17 @@ export default Plugin.define({
       take.lastWritten = next;
     };
 
-    const start = async (session: MountedSession) => {
+    // Without a session (Home) there is no composer: the take is filed under the home screen, and the first chat
+    // started afterwards adopts it (see `adoptHome`).
+    const start = async (session: MountedSession | undefined) => {
       if (take) return;
       const composer = composerOf();
-      if (!composer) return toast("Open a session to dictate into its prompt", "error");
-      const current: Take = { takeId: "", session, base: composer.text(), lastWritten: undefined, detached: false, sending: Promise.resolve() };
+      if (session && !composer) return toast("Open a session to dictate into its prompt", "error");
+      const current: Take = { takeId: "", session, base: composer?.text() ?? "", lastWritten: undefined, detached: false, sending: Promise.resolve() };
       take = current;
+      const chime = chimeOn() ? playSound(startSound) : Promise.resolve();
       try {
-        const reply = await rpc().start({ sessionID: session.id });
+        const reply = await rpc().start({ sessionID: session?.id });
         if (!reply?.ok) {
           take = undefined;
           return toast("Can't start recording", "error", String(reply?.error ?? ""));
@@ -176,6 +210,7 @@ export default Plugin.define({
           d.startedAt = Date.now();
           d.mine = reply.takeId;
         });
+        await chime;
         current.capture = await openMicrophone(
           ctx.stores.prefs.value.micId,
           (pcm) => void (current.sending = current.sending.then(() => rpc().audio({ takeId: current.takeId, pcm: toBase64(pcm) }).catch(() => {}))),
@@ -195,12 +230,17 @@ export default Plugin.define({
       update((d) => void (d.mine = ""));
       try {
         await current.capture?.stop();
+        if (chimeOn()) void playSound(stopSound);
         await current.sending;
         const reply = await rpc().finish({ takeId: current.takeId });
-        const composer = ctx.screen.current()?.composer;
+        if (!current.session) {
+          homeSeen = new Set(ctx.sessions.list().map((s) => s.id));
+          if (reply?.ok && reply.text) toast("Recording saved", "success", "It shows in the Voice tab of the chat you start next.");
+        }
+        const composer = current.session ? ctx.screen.current()?.composer : undefined;
         if (reply?.ok && reply.text && composer && !current.detached && composer.text() === (current.lastWritten ?? current.base)) {
           composer.setText(`${current.base}${joinPrompt(current.base, reply.text)}`);
-          if (reply.recording?.id) void rpc().markInserted({ sessionID: current.session.id, id: reply.recording.id });
+          if (reply.recording?.id) void rpc().markInserted({ sessionID: current.session?.id, id: reply.recording.id });
         }
         if (!reply?.ok) toast("Nothing recorded", "default", reply?.recording?.detail);
       } catch (error) {
@@ -391,6 +431,14 @@ export default Plugin.define({
                   onChange={(value) => ctx.stores.prefs.update((d) => void (d.hideIdle = !value))}
                 />
               </Row>
+              <Row title="Start and stop sounds" description="A short chime when a recording starts and when it stops.">
+                <ui.Switch
+                  label="Start and stop sounds"
+                  hideLabel
+                  checked={ctx.stores.prefs.value.chime !== false}
+                  onChange={(value) => ctx.stores.prefs.update((d) => void (d.chime = value))}
+                />
+              </Row>
               <Row title="Review with LLM" description="Fixes mis-heard words, software terms and punctuation as you dictate, and once more when you stop.">
                 <ui.Switch label="Review with LLM" hideLabel checked={settings()!.review} onChange={(value) => set(props.session, "review", value)} />
               </Row>
@@ -513,16 +561,19 @@ export default Plugin.define({
       order: -7,
       render: (input) => {
         createEffect(track(() => input.session.id, () => void refresh(input.session)));
+        // With the Dictate button shown, its hover gear reaches the settings: the header icon is only for when it is hidden.
         return (
-          <ctx.ui.Tooltip value="Voice">
-            <ctx.ui.IconButton
-              icon={ctx.icons.mic}
-              label="Voice"
-              variant="ghost"
-              pressed={ctx.layout.state(`${ctx.id}:voice`, input.session) !== "closed"}
-              onClick={() => ctx.layout.open(`${ctx.id}:voice`, input.session)}
-            />
-          </ctx.ui.Tooltip>
+          <Show when={ctx.stores.prefs.value.hideIdle}>
+            <ctx.ui.Tooltip value="Voice">
+              <ctx.ui.IconButton
+                icon={ctx.icons.mic}
+                label="Voice"
+                variant="ghost"
+                pressed={ctx.layout.state(`${ctx.id}:voice`, input.session) !== "closed"}
+                onClick={() => ctx.layout.open(`${ctx.id}:voice`, input.session)}
+              />
+            </ctx.ui.Tooltip>
+          </Show>
         );
       },
     });
@@ -540,17 +591,197 @@ export default Plugin.define({
           return { icon: ctx.icons.mic, label: "recording elsewhere", title: "Another window is recording" };
         }
         if (phase === "recording") {
-          const seconds = Math.max(0, Math.round((store.now - store.startedAt) / 1000));
+          // While the model loads the clock rests at 0:00 behind an orange spinner; the animation takes over at `ready`.
+          const seconds = state?.ready ? Math.max(0, Math.round((store.now - store.startedAt) / 1000)) : 0;
           return {
-            icon: ctx.icons.recording,
-            tone: "danger",
-            label: `${state?.ready ? "" : "loading model… "}${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
+            icon: state?.ready ? ctx.icons.recording : ctx.icons.spinner,
+            tone: state?.ready ? "danger" : undefined,
+            label: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
             title: "Stop recording",
             run: () => void stop(),
           };
         }
-        return { icon: ctx.icons.mic, label: phase === "reviewing" ? "reviewing…" : "finishing…", title: "Voice" };
+        return { icon: ctx.icons.spinner, label: phase === "reviewing" ? "reviewing…" : "finishing…", title: "Voice" };
       },
+    });
+
+    // Home screen: no composer and no pill there, so the window draws its own button above the prompt. A gear shows on
+    // hover and opens the settings (the Voice tab is not reachable from Home).
+    const HOME_BUTTON = { bottom: "170px" };
+    const HomeDictate = () => {
+      const ui = ctx.ui;
+      const [hover, setHover] = createSignal(false);
+      const onHome = () => !ctx.sessions.current();
+      const state = () => store.states.home ?? live();
+      const phase = () => state()?.phase ?? "idle";
+      const mine = () => !!store.mine && state()?.takeId === store.mine;
+      const seconds = () => Math.max(0, Math.round((store.now - store.startedAt) / 1000));
+      createEffect(track(onHome, (home) => void (home && refresh(undefined))));
+      createEffect(
+        track(
+          () => ctx.sessions.current()?.id,
+          (id) => {
+            if (!id || !homeSeen || homeSeen.has(id)) return;
+            homeSeen = undefined;
+            void rpc()
+              .adopt({ from: "home", to: id })
+              .then(() => refresh(ctx.sessions.current()))
+              .catch(() => {});
+          },
+        ),
+      );
+      const kind = () => {
+        if (state()?.busy) return "installing";
+        if (phase() === "idle") return "idle";
+        if (phase() === "recording" && !mine()) return "elsewhere";
+        return "active";
+      };
+      const recordingNow = () => phase() === "recording";
+      const loading = () => !recordingNow() || !state()?.ready;
+      const label = () => {
+        if (phase() === "transcribing") return "finishing…";
+        if (phase() === "reviewing") return "reviewing…";
+        const shown = loading() ? 0 : seconds();
+        return `${Math.floor(shown / 60)}:${String(shown % 60).padStart(2, "0")}`;
+      };
+      // The recording animation and an orange spinner stacked in one box, cross-faded: loading the model, finishing
+      // and reviewing show the spinner, a running recording the animation.
+      const StateIcon = () => (
+        <span style={{ position: "relative", display: "inline-flex", width: "16px", height: "16px", "flex-shrink": 0 }}>
+          <style>{"@keyframes stt-spin { to { transform: rotate(360deg); } }"}</style>
+          <span style={{ position: "absolute", inset: "0", display: "inline-flex", opacity: loading() ? 0 : 1, transition: "opacity 220ms ease" }}>
+            <ui.Icon name={ctx.icons.recording} size="small" />
+          </span>
+          <svg
+            viewBox="0 0 16 16"
+            width="16"
+            height="16"
+            style={{ position: "absolute", inset: "0", opacity: loading() ? 1 : 0, transition: "opacity 220ms ease", animation: "stt-spin 0.8s linear infinite" }}
+          >
+            <circle cx="8" cy="8" r="6" fill="none" stroke={COLOR.warn} stroke-width="2" stroke-linecap="round" stroke-dasharray="24 14" />
+          </svg>
+        </span>
+      );
+      const main = () => (
+        <Switch>
+          <Match when={kind() === "installing"}>
+            <ui.Button variant="neutral" size="normal" busy disabled>{`Installing ${state()?.busy}…`}</ui.Button>
+          </Match>
+          <Match when={kind() === "idle"}>
+            <ui.Tooltip value="Click to dictate, hover for settings">
+              <ui.Button variant="neutral" size="normal" icon={ctx.icons.mic} onClick={() => void start(undefined)}>Dictate</ui.Button>
+            </ui.Tooltip>
+          </Match>
+          <Match when={kind() === "elsewhere"}>
+            <ui.Button variant="neutral" size="normal" icon={ctx.icons.mic} disabled>recording elsewhere</ui.Button>
+          </Match>
+          <Match when={kind() === "active"}>
+            <ui.Tooltip value={recordingNow() ? "Stop recording" : "Working on your recording"}>
+              <ui.Button variant={recordingNow() && !loading() ? "danger" : "neutral"} size="normal" disabled={!recordingNow()} onClick={() => void stop()}>
+                <span style={{ display: "inline-flex", gap: "8px", "align-items": "center" }}>
+                  <StateIcon />
+                  {label()}
+                </span>
+              </ui.Button>
+            </ui.Tooltip>
+          </Match>
+        </Switch>
+      );
+      return (
+        <Show when={onHome()}>
+          <div style={{ position: "fixed", left: "0", right: "0", display: "flex", "justify-content": "center", "pointer-events": "none", ...HOME_BUTTON }}>
+            <div
+              style={{ position: "relative", isolation: "isolate", display: "flex", "align-items": "center", "pointer-events": "auto" }}
+              onMouseEnter={() => setHover(true)}
+              onMouseLeave={() => setHover(false)}
+            >
+              {main()}
+              <Show when={phase() === "idle"}>
+                {/* Invisible margin around the button and the gear, so the pointer can wander without losing the hover. */}
+                <div style={{ position: "absolute", inset: "-16px -76px -16px -12px", "z-index": -1 }} />
+              </Show>
+              {/* Always mounted, so it can fade out when a recording starts (also while the pointer is still over it). */}
+              <div
+                style={{
+                  position: "absolute",
+                  left: "100%",
+                  "padding-left": "8px",
+                  opacity: hover() && phase() === "idle" ? 1 : 0,
+                  transform: hover() && phase() === "idle" ? "translateX(0)" : "translateX(-8px)",
+                  "pointer-events": hover() && phase() === "idle" ? "auto" : "none",
+                  transition: "opacity 160ms ease, transform 160ms ease",
+                }}
+              >
+                <ui.Tooltip value="Voice settings">
+                  <ui.IconButton icon="settings-gear" label="Voice settings" variant="ghost" size="normal" onClick={() => openSettings(undefined)} />
+                </ui.Tooltip>
+              </div>
+            </div>
+          </div>
+        </Show>
+      );
+    };
+    // In a chat the Dictate button is the host's own pill (a ComposerPill holds no second icon and has no hover), so the
+    // gear is the window's: placed beside the pill's DOM button (found by its aria-label) and shown while the pointer is
+    // near it. The extra reach is to the top and the right only, since the pill lines up with the prompt.
+    const PILL_SELECTOR = '[data-component="session-plugin-pills"] [data-slot="session-plugin-pill"]';
+    const SessionGear = () => {
+      const ui = ctx.ui;
+      type Box = { left: number; right: number; top: number; bottom: number };
+      const [box, setBox] = createSignal<Box | undefined>();
+      const [near, setNear] = createSignal(false);
+      const phase = () => (store.states[key(ctx.sessions.current())] ?? live())?.phase ?? "idle";
+      const measure = () => {
+        const el = Array.from(document.querySelectorAll(PILL_SELECTOR)).find((e) => e.getAttribute("aria-label") === "Start dictating" && e.getBoundingClientRect().width > 0);
+        const r = el?.getBoundingClientRect();
+        const next = r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : undefined;
+        const old = box();
+        if (!!next !== !!old || (next && old && (next.left !== old.left || next.right !== old.right || next.top !== old.top || next.bottom !== old.bottom))) setBox(next);
+        return next;
+      };
+      const move = (event: MouseEvent) => {
+        const r = measure();
+        setNear(!!r && event.clientX >= r.left && event.clientX <= r.right + 76 && event.clientY >= r.top - 16 && event.clientY <= r.bottom);
+      };
+      const leave = () => setNear(false);
+      window.addEventListener("mousemove", move);
+      document.addEventListener("mouseleave", leave);
+      const timer = setInterval(measure, 300);
+      onCleanup(() => {
+        window.removeEventListener("mousemove", move);
+        document.removeEventListener("mouseleave", leave);
+        clearInterval(timer);
+      });
+      const shown = () => near() && phase() === "idle" && !!box();
+      return (
+        <Show when={ctx.sessions.current()}>
+          <div
+            style={{
+              position: "fixed",
+              "z-index": 20,
+              left: `${(box()?.right ?? 0) + 8}px`,
+              top: `${((box()?.top ?? 0) + (box()?.bottom ?? 0)) / 2}px`,
+              opacity: shown() ? 1 : 0,
+              transform: `translate(${shown() ? "0" : "-8px"}, -50%)`,
+              "pointer-events": shown() ? "auto" : "none",
+              transition: "opacity 160ms ease, transform 160ms ease",
+            }}
+          >
+            <ui.Tooltip value="Voice settings">
+              <ui.IconButton icon="settings-gear" label="Voice settings" variant="ghost" size="normal" onClick={() => openSettings(ctx.sessions.current())} />
+            </ui.Tooltip>
+          </div>
+        </Show>
+      );
+    };
+    ctx.add(Slot, {
+      at: "window.bottom",
+      render: () => (
+        <div style={{ height: "0", overflow: "visible" }}>
+          <HomeDictate />
+          <SessionGear />
+        </div>
+      ),
     });
 
     ctx.add(Command, () => ({
@@ -558,21 +789,14 @@ export default Plugin.define({
       title: "Start or stop dictation",
       group: "Voice",
       slash: { name: "voice" },
-      run: () => {
-        const session = ctx.sessions.current();
-        if (!session) return;
-        void (take ? stop() : start(session));
-      },
+      run: () => void (take ? stop() : start(ctx.sessions.current())),
     }));
     ctx.add(Command, () => ({ id: "settings", title: "Voice settings", group: "Voice", run: () => openSettings(ctx.sessions.current()) }));
 
     // The TUI's keys: `recordKeybind` (ctrl+r) starts and stops, `submitKeybind` (<leader>r) stops, `keybind` (<leader>v)
     // opens the Voice tab. `leader` (plugin option) is the leader chord; default ctrl+o.
     const keys = parseOptions(ctx.options as Record<string, unknown>);
-    const toggleRecording = () => {
-      const session = ctx.sessions.current();
-      if (session) void (take ? stop() : start(session));
-    };
+    const toggleRecording = () => void (take ? stop() : start(ctx.sessions.current()));
     const offKeys = installLeader(ctx.options.leader as string | undefined, [
       { bind: keys.recordKeybind, run: toggleRecording },
       { bind: keys.submitKeybind, run: () => void (take ? stop() : undefined) },
