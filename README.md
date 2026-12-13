@@ -56,7 +56,15 @@ what this plugin is used on, so Linux is untested.
 
 ## Installation
 
-Clone it (or add it as a git submodule) somewhere your OpenCode config can reach:
+Pick one of the two ways, then add it to `~/.config/opencode/opencode.jsonc` as shown below and restart OpenCode.
+
+### From npm
+
+The package is published as [`@hendrikpeter/opencode-stt`](https://www.npmjs.com/package/@hendrikpeter/opencode-stt)
+and ships with the desktop part already built. OpenCode installs npm plugins natively: list the package in the
+`plugins` field (see below). To pin a version, use `@hendrikpeter/opencode-stt@x.y.z` as the package name.
+
+### From git (clone or submodule)
 
 ```bash
 cd ~/.config/opencode
@@ -69,13 +77,16 @@ It lives in `configured-plugins/`, not `plugins/`: OpenCode auto-loads every
 directory under `plugins/` **without options**, which would give you a second
 copy without your settings next to the configured one.
 
-There is no build step: OpenCode loads the TypeScript directly. Add it to
-`~/.config/opencode/opencode.jsonc`:
+OpenCode loads the TypeScript of the server and terminal parts directly, so they need no build; only the desktop part
+does (see [Desktop app](#desktop-app)).
+
+### Options
 
 ```jsonc
 "plugins": [
   {
-    "package": "./configured-plugins/opencode-stt",
+    // from git: "./configured-plugins/opencode-stt"
+    "package": "@hendrikpeter/opencode-stt",
     "options": {
       "model": "github-copilot/claude-haiku-5.5"
     }
@@ -242,13 +253,11 @@ microphone of the desktop window (macOS asks for permission once) and streams it
 - **Keys:** `ctrl+r` start/stop, `<leader>r` stop, `<leader>v` open the tab (the same options as the terminal; leader
   `ctrl+o`, option `leader`), and `/voice`. No dictation on the start screen: it has no prompt to write into yet.
 
-Build it once (the bundle is not committed, `dist/` is ignored):
+From npm the bundle is included. From git, build it once (the bundle is not committed, `dist/` is ignored):
 
 ```bash
 cd ~/.config/opencode/configured-plugins/opencode-stt
-podman run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out docker.io/library/node:24 sh -c \
-  'mkdir /app && cd /app && cp -r /src/* . && npm i --silent @opencode/plugin@latest vite@7 vite-plugin-solid@2 solid-js@1.9 effect \
-   && npx vite build && cp dist/gui-experimental.cjs /out/'
+bun install && bun run build
 ```
 
 Then restart OpenCode once so its background service offers the desktop part (`opencode api get /api/plugin` lists
@@ -355,3 +364,9 @@ go from memory straight into the local speech engine's stdin and are gone. Only
 the transcript text (the sentences being reviewed, up to the window) and the
 session title go to the reviewer model. Nothing is sent when the review is off.
 Downloading an engine or a model is the only network use of the plugin itself.
+
+## Development
+
+`bun install`, then `bun run verify` (typecheck, Biome, tests, desktop build and a dependency check). The file map, the
+flows and how releases are made are in [OUTLINE.md](OUTLINE.md), which is written for people (and agents) working on
+the plugin.

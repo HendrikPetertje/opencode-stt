@@ -1,6 +1,6 @@
-import { Rpc } from "@opencode/plugin/rpc";
+import { Rpc } from '@opencode/plugin/rpc';
 
-const object = { type: "object" } as const;
+const object = { type: 'object' } as const;
 
 /**
  * The server owns everything about dictation except the microphone and the prompt: the speech engine, the review,
@@ -8,7 +8,7 @@ const object = { type: "object" } as const;
  * `audio`, and shows the text of the `text` events in the prompt. `normalize` is the review call itself.
  */
 export const Stt = Rpc.define({
-  id: "opencode-stt",
+  id: 'opencode-stt',
   methods: {
     config: { input: object, output: object },
     normalize: { input: object, output: object },

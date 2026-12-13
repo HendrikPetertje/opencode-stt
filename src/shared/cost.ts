@@ -37,7 +37,7 @@ export function addTranscript(total: CostTotal): CostTotal {
 /** One review call. */
 export function addUsage(total: CostTotal, usage: CallUsage | undefined): CostTotal {
   const next = { ...total, calls: total.calls + 1 };
-  if (!usage || typeof usage.cost !== "number" || !Number.isFinite(usage.cost)) {
+  if (!usage || typeof usage.cost !== 'number' || !Number.isFinite(usage.cost)) {
     next.unpriced += 1;
     return next;
   }
@@ -52,7 +52,7 @@ export function addUsage(total: CostTotal, usage: CallUsage | undefined): CostTo
 /** `$0.0042`, `$0.13`, `$2.40`; a trailing `+` when some calls had no price. */
 export function formatUsd(total: CostTotal): string {
   const digits = total.usd === 0 ? 2 : total.usd < 0.1 ? 4 : 2;
-  return `$${total.usd.toFixed(digits)}${total.unpriced > 0 ? "+" : ""}`;
+  return `$${total.usd.toFixed(digits)}${total.unpriced > 0 ? '+' : ''}`;
 }
 
 /** `12 tokens`, `1.2k tokens`. */
@@ -65,5 +65,5 @@ export function formatTokens(total: CostTotal): string {
 export function prune<T>(sessions: Record<string, T>, max: number): Record<string, T> {
   const keys = Object.keys(sessions);
   if (keys.length <= max) return sessions;
-  return Object.fromEntries(keys.slice(-max).map((key) => [key, sessions[key]!]));
+  return Object.fromEntries(keys.slice(-max).map((key) => [key, sessions[key]]));
 }

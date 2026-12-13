@@ -43,16 +43,17 @@ export function questionPrompt(text: string, context: string | undefined, title:
   if (title) parts.push(`Session title: ${title}`);
   if (context?.trim()) parts.push(`<context>\n${context.trim()}\n</context>`);
   parts.push(`<revise>\n${text.trim()}\n</revise>`);
-  return parts.join("\n\n");
+  return parts.join('\n\n');
 }
 
 /** Models sometimes wrap their answer in tags, quotes or a code fence; the text itself is wanted. */
 export function cleanAnswer(answer: string): string {
   let text = answer.trim();
   const fenced = text.match(/^```[a-z]*\n([\s\S]*?)\n```$/i);
-  if (fenced) text = fenced[1]!.trim();
+  if (fenced) text = fenced[1].trim();
   const tagged = text.match(/^<revise>\s*([\s\S]*?)\s*<\/revise>$/i);
-  if (tagged) text = tagged[1]!.trim();
-  if (text.length > 1 && /^(["“]).*(["”])$/s.test(text) && !text.slice(1, -1).match(/["“”]/)) text = text.slice(1, -1).trim();
+  if (tagged) text = tagged[1].trim();
+  if (text.length > 1 && /^(["“]).*(["”])$/s.test(text) && !text.slice(1, -1).match(/["“”]/))
+    text = text.slice(1, -1).trim();
   return text;
 }

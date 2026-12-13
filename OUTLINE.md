@@ -11,14 +11,14 @@ An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x) with three halves loaded fr
 
 **The server owns dictation; clients only capture audio and show text.**
 
-- **Server half** (`index.ts` -> `src/server/`): `dictation.ts` runs the speech engine (the sidecar, via
-  `src/engine/live.ts`), the live review (`normalizer.ts`), installs engines and models, and remembers **settings, cost
+- **Server half** (`index.ts` -> `src/server/`): `services/recording.ts` runs the speech engine (the sidecar, via
+  `src/server/engine/live.ts`), the live review (`repositories/reviewer.ts`), installs engines and models, and remembers **settings, cost
   and recordings** (server `ctx.storage`, keys `dictation:*`). One take at a time, server-wide. It lives on
   `globalThis.__opencodeSttServer` (one copy per location / hot reload; `latest` points at the newest copy's emit,
   storage and normalizer).
 - **Clients** capture the microphone and push 16 kHz mono s16le blocks with `audio`, and write the text of the `text`
   events into the prompt:
-  - **TUI** (`tui.tsx` -> `src/tui/`): records with `sox` (`src/engine/recorder.ts`, in the terminal process, so the
+  - **TUI** (`tui.tsx` -> `src/tui/`): records with `sox` (`src/tui/recorder.ts`, in the terminal process, so the
     terminal's microphone permission applies). A thin client: `state.ts` mirrors the server's `state` per session,
     `pipeline.ts` records, pushes audio and inserts text (`composer.ts`). The only setting it keeps itself is
     `footerIcon` (TUI durable storage).
@@ -76,11 +76,11 @@ normalize with alternatives as tabs) is the `main` branch before
 ```
   client (TUI process, or desktop window)                     server process (Bun)
 ┌──────────────────────────────────────────┐   audio (RPC)   ┌───────────────────────────────────────┐
-│ microphone: sox (TUI) / getUserMedia (GUI)│ ──────────────▶ │ dictation.ts (one take at a time)      │
+│ microphone: sox (TUI) / getUserMedia (GUI)│ ──────────────▶ │ server/services (one take at a time)   │
 │  16 kHz mono s16le blocks, ~100 ms        │                 │  ├─ engine/live ─▶ python sidecar      │
 │                                          │ ◀── `text` ──── │  │    stdin PCM / stdout JSON          │
 │ prompt: composer.ts (TUI) / composer API  │   events        │  ├─ hear(): sentences ─▶ committed+tail│
-│  (GUI) writes the text of `text` events   │ ◀── `status` ── │  ├─ review ─▶ normalizer.ts ─▶ provider │
+│  (GUI) writes the text of `text` events   │ ◀── `status` ── │  ├─ review ─▶ reviewer.ts ─▶ provider │
 │                                          │ ◀── `changed` ─ │  └─ stores: settings · cost · recordings│
 │ UI: sidebar/modal (TUI), Voice tab,       │   state (RPC)   └───────────────────────────────────────┘
 │  pill, settings dialog (GUI)              │
@@ -90,32 +90,46 @@ normalize with alternatives as tabs) is the `main` branch before
 Rules of thumb: only the server calls models, runs the engine and remembers anything; only a client touches the
 microphone and the prompt (it needs the user's microphone permission and the user's composer); `src/shared` is pure
 and used by all; the architecture test (`src/architecture.test.ts`) keeps it so. Audio is pushed, not pulled: a client
-that stops sending is abandoned after 6 s (`dictation.ts` watchdog) so one dead window never blocks the others.
+that stops sending is abandoned after 6 s (`services/recording.ts` watchdog) so one dead window never blocks the others.
 
 ## Layout
 
 ```
-index.ts          server entry: options, RPC, normalizer (try block), the one shared dictation
-tui.tsx           TUI entry: composes src/tui, registers slots, cleanup
-gui.tsx           desktop entry (built to dist/gui-experimental.cjs): Voice tab, pill, settings dialog, keys
+index.ts          server entry: creates the Server, registers the RPC. No logic.
+tui.tsx           TUI entry: Plugin.define({ id, setup: setupApp })
+gui.tsx           desktop entry (built to dist/gui-experimental.cjs): Plugin.define({ ...declarations, setup: setupApp })
 sidecar/          stt_sidecar.py: the Python side (no tests; exercised by hand, see Testing)
 src/rpc.ts        the RPC contract (Stt)
-src/shared/       pure code and types used by every half (also `dictation.ts`: ServerState, ModelInfo)
-src/system/       Node-only helpers: log.ts, paths.ts (stateDir, dataDir, huggingFaceHome)
-src/engine/       Node processes and files, no UI: recorder (sox, TUI), live (the sidecar process), runtime (uv/pip
-                  installs, model downloads), installed (where things are on disk), devices, log-folder
-src/server/       server only: dictation.ts (engine + review + stores), normalizer.ts, prompt-file.ts
-src/gui/          desktop only: icons (mic.svg, recording.svg, spinner.svg), sounds (start.wav, stop.wav), leader.ts (leader-key
-                  shortcuts)
+src/shared/       pure code and types used by every half (also `dictation.ts`: ServerState, ModelInfo, the reply parsers;
+                  `values.ts`: field / isRecord / oneOf / stringList for unknown data)
+src/utils/        Node helpers used by more than one half: log.ts, paths.ts (stateDir, dataDir, huggingFaceHome),
+                  devices.ts (sox backend, input devices, `onPath`, `missingTool`), log-folder.ts, json.ts, timeout.ts
+src/server/       server only
+  types.ts        Dictation (the one take state), Take, Deps, Shared, the RPC input shapes
+  context.ts      createServer(ctx): options, the reviewer, the process-wide shared object
+  engine/         the speech engine, no UI: live (the sidecar process), runtime (uv/pip installs, model downloads),
+                  installed (where things are on disk)
+  repositories/   process-state (globalThis), dictation-state (creates the Dictation and reads what is stored), store
+                  (persist, cost, recordings), reviewer (the review call, its two hooks), prompt-file
+  services/       recording (start, audio, finish, cancel, watchdog), review (live review, `hear`), install,
+                  state-payload, settings (setSetting, adopt, ...), notify (status, text events)
+  controllers/    rpc.ts: registers the methods and the `latest` copy
+src/gui/          desktop only: app.tsx (registrations), state.ts, recording.ts (microphone -> server -> prompt),
+                  actions.ts, capture.ts (getUserMedia), sounds.ts, theme.ts, declarations.ts, types.ts, leader.ts,
+                  icons/, sounds/, components/ (SettingsDialog, VoicePanel, HomeDictate, SessionGear)
 src/tui/          TUI only
+  app.tsx         registers the slots and the keys, builds the pieces below
   state.ts        thin client of the server: per-session `ServerState`, meter level, toasts, `footerIcon`
   pipeline.ts     records with sox, pushes audio, writes the server's text into the prompt, delivers it
+  recorder.ts     the sox process (it runs in the terminal's process, so the terminal's microphone permission applies)
   composer.ts     inserts text into the focused text input (the prompt); an Insertion can be replaced or removed
   pickers.ts      the selection dialogs behind the settings rows
   commands.ts     the key layer (record, submit, cancel, open)
-  actions.ts      the Actions interface the UI uses (open the modal, insert a recording, record)
-  ui/             Solid components only: widgets.tsx (sidebar + live row + footer status + idle icon),
-                  recording-row.tsx, modal.tsx (shell), recordings-view.tsx, settings-view.tsx, theme.ts
+  actions.ts      the Actions interface the components use (open the modal, insert a recording, record)
+  theme.ts        icons and palette
+  components/     Solid components only: widgets.tsx (sidebar + live row + footer status + idle icon),
+                  recording-row.tsx, modal.tsx (shell), recordings-view.tsx, settings-view.tsx
+src/tests/        test helpers (`defined`)
 ```
 
 `src/shared/`: `options.ts` (plugin options, `parseModel`, `REVIEW_WINDOWS`),
@@ -133,23 +147,24 @@ Import rules, enforced by `src/architecture.test.ts` (it fails with the
 offending import):
 
 - `shared` is pure: no `node:`, UI or `@opencode` imports, only itself.
-- `system` uses only Node and itself.
-- The server half never imports `src/tui`, `tui.tsx`, `.tsx` files or UI packages; it may use `engine`.
+- `utils` uses only Node, `shared` and itself.
+- The server half never imports `src/tui`, `tui.tsx`, `.tsx` files or UI packages.
+- Inside the server, repositories never import services or controllers, and services never import controllers.
 - The desktop half (`gui.tsx`, `src/gui`) has no Node: only `shared`, `src/rpc.ts`, itself and `@opencode/plugin/gui`.
 - The TUI half never imports `src/server`, `index.ts` or the server plugin API
   (`@opencode/plugin`, `@opencode/plugin/rpc`). `@opencode/plugin/tui` is fine.
-- `engine` has no UI or OpenCode imports and knows only `shared` and `system`.
-- `ui` components never import the process code (`recorder`, `live`, `runtime`) or `node:child_process`.
+- `src/server/engine` has no UI or OpenCode imports and knows only itself, `shared` and `utils`.
+- TUI components never import the process code (`recorder`, `live`, `runtime`) or `node:child_process`.
 - `rpc.ts` imports only `@opencode/plugin/rpc`.
 - Only the server half and `rpc.ts` use the server plugin API.
 
 New code goes where the rules put it: logic without side effects in `shared`
 (with a colocated `*.test.ts`), anything that spawns or reads files in
-`engine`/`server`/`system`, anything that draws in `ui`.
+`src/server` or `utils`, anything that draws in a `components` folder.
 
 ## The live flow
 
-The logic below (hearing, sentences, review, finishing) lives in **`src/server/dictation.ts`**; the clients only differ
+The logic below (hearing, sentences, review, finishing) lives in **`src/server/services`** (`recording.ts`, `review.ts`); the clients only differ
 in how they capture and how they write the prompt. `src/tui/pipeline.ts` is the TUI client: `record` -> `start` RPC
 -> sox -> `audio` pushes -> `finish` RPC -> deliver. Where the text below says "the pipeline", read the server for
 hearing/review/outcomes and the client for the microphone and the prompt. A client reports its own failures (no sox, a
@@ -233,7 +248,7 @@ Phases: `idle | recording | transcribing | reviewing`, in the memory store;
 - `planReview(text, window)`: `{context, target, start}`; window 0 = everything.
 - `applyReview(text, plan, answer)`: the target must still be at `start`.
 
-## The review call (`src/server/normalizer.ts`)
+## The review call (`src/server/repositories/reviewer.ts`)
 
 Same approach as auto-mode's reviewer, see its OUTLINE for the background.
 
@@ -265,7 +280,7 @@ process: the server runs one copy per location and a new one on every hot reload
 hooks run in the session's copy, and the TUI's RPC can land in another. Create
 new mutable state there too, and mutate it in place.
 
-`index.ts` sets the normalizer up in a try block: if its hooks fail, the error is
+`createServer` (`src/server/context.ts`) sets the reviewer up in a try block: if its hooks fail, the error is
 logged, `config` still works, and `normalize` answers
 `{ error: "The normalizer could not start; see the log" }`; the TUI then keeps the
 speech model's text.
@@ -370,21 +385,17 @@ pill says "recording elsewhere"), they never act on another window's `text`.
 ## Testing
 
 ```sh
-podman run --rm -v ~/.config/opencode/configured-plugins/opencode-stt:/app:ro -w /app docker.io/oven/bun:1 bun test
+bun run verify   # typecheck (both tsconfigs) + Biome + tests + desktop build + dependency check
 ```
 
-The whole folder is mounted (not just `src`) because the architecture test also
-reads `index.ts` and `tui.tsx`. Type check in a throwaway container: copy the
-plugin, add a `tsconfig.json` (`strict`, `moduleResolution: bundler`,
-`allowImportingTsExtensions`, `jsx: preserve`, `jsxImportSource:
-@opentui/solid`, `types: ["node", "bun"]`, include `src/**/*.ts(x)` and the two
-entries, exclude tests), install `@opencode/plugin@2.3.2 @opentui/core
-@opentui/solid solid-js@1.9 typescript @types/node @types/bun` (solid-js **1.9**,
-not 2.x) and run `bunx tsc -p .`.
+`bun install` first. `bun run typecheck` is the only type check: OpenCode loads the TypeScript directly and Bun
+doesn't check types. Biome (`biome.json`) has `noExplicitAny` and `noNonNullAssertion` as **errors**: type unknowns with
+`unknown` and `src/shared/values.ts`; a `!` is only allowed with a `biome-ignore` comment that says why it can't be null
+(tests use `defined()` from `src/tests/helpers.ts`). Markdown is left alone by Biome.
 
 Covered by tests: everything in `src/shared` (sentence logic, models, options,
 settings, prompt, protocol, cost), `composer.test.ts` (insert/replace/remove
-against a fake text input) and `engine/installed.test.ts` (disk lookups).
+against a fake text input) and `src/server/engine/installed.test.ts` (disk lookups).
 
 **Not** covered: anything that needs a microphone, a real OpenCode, a provider or
 the engines: the recorder's sox process, `live.ts`, `runtime.ts`, the pipeline, the
@@ -394,7 +405,9 @@ hand (re-do after changing them): feed a PCM file at real-time pace into
 `pip install sherpa-onnx numpy`; MLX in a uv venv with `mlx-audio` on the Mac) and
 check partials arrive and `final` comes within a second of closing stdin. A Bun
 script that calls `installRuntime`, `modelPath` and `Live` against a temp
-`XDG_DATA_HOME` exercised the whole TS side without OpenCode.
+`XDG_DATA_HOME` exercised the whole TS side without OpenCode. The server's RPC can be driven the same way with a
+fake `ctx` (a fake `python` in a temp `XDG_DATA_HOME/opencode-stt/venv-sherpa/bin` that prints the sidecar's JSON lines
+replaces the engine); never call anything there that opens a folder or the microphone.
 Test audio: `say -v Samantha -o t.aiff "..."` and
 `sox t.aiff -t raw -r 16000 -c 1 -b 16 -e signed-integer t.pcm`.
 
@@ -453,3 +466,17 @@ Test audio: `say -v Samantha -o t.aiff "..."` and
 - The first review for a session on another provider spends one call with
   `maxTokens: 1` to learn that the provider does not match; after that the pair is
   remembered in `textOnly` until the server restarts.
+
+## Releasing
+
+Published as `@hendrikpeter/opencode-stt` on npm (`package.json` `files` is an allowlist: entries, `src` without
+tests, `sidecar/`, `dist/`, `OUTLINE.md`). Releases are signed git tags:
+
+1. `scripts/release.sh <patch|minor|major>` (on `main`, clean, in sync): runs `bun run verify`, bumps `package.json`,
+   makes a GPG-signed commit and tag `vX.Y.Z`. It never pushes.
+2. `git push --atomic origin main vX.Y.Z` starts `.github/workflows/publish.yml`. Job 1 checks that the tag and its
+   commit are signed by the key in the repository variables `RELEASE_GPG_FINGERPRINT` / `RELEASE_GPG_PUBLIC_KEY`, that
+   the commit is on `main` and that the version matches the tag. Job 2 (environment `npm-publish`, needs your
+   approval) builds and runs `npm stage publish` through npm trusted publishing (OIDC, no token); the staged package
+   is approved with 2FA on npmjs.com.
+3. Bump the submodule pointer in the opencode config repo.

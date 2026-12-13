@@ -3,24 +3,25 @@
  * server last reported per session (refreshed on its `changed` event), the transient state of this window (recording
  * phase, meter level, spinner frame), and the one setting that belongs to this terminal UI only (the footer icon).
  */
-import type { Plugin } from "@opencode/plugin/tui";
-import type { Phase, ServerState } from "../shared/dictation.ts";
-import type { Recording } from "../shared/recording.ts";
-import type { CostTotal } from "../shared/cost.ts";
-import { parseOptions, type Options } from "../shared/options.ts";
-import { defaults, type Settings } from "../shared/settings.ts";
-import { Stt } from "../rpc.ts";
-import { logError } from "../system/log.ts";
+import type { Plugin } from '@opencode/plugin/tui';
+import { Stt } from '../rpc.ts';
+import type { CostTotal } from '../shared/cost.ts';
+import { isRpcUnavailable, isServerState, type Phase, type ServerState, statusEvent } from '../shared/dictation.ts';
+import { type Options, parseOptions } from '../shared/options.ts';
+import type { Recording } from '../shared/recording.ts';
+import { defaults, type Settings } from '../shared/settings.ts';
+import { isRecord } from '../shared/values.ts';
+import { logError } from '../utils/log.ts';
 
 export type Context = Plugin.Context;
 export type { Phase };
-export type Variant = "info" | "success" | "warning" | "error";
+export type Variant = 'info' | 'success' | 'warning' | 'error';
 
 /**
  * Stand-in session for recordings made on the home screen, before the chat exists. They are moved to the new session
  * as soon as the route shows it (`adoptPending`).
  */
-export const HOME_KEY = "home";
+export const HOME_KEY = 'home';
 /** A new session adopts the home recordings only when it was created within this long after the latest one. */
 const ADOPT_WINDOW_MS = 30 * 60_000;
 const CONFIG_RETRIES = 8;
@@ -31,17 +32,17 @@ const LEVEL_THROTTLE_MS = 60;
 
 export function createState(context: Context) {
   // Transient, shared across hot reloads. The TUI does not receive plugin options: the server passes them over RPC.
-  const [ui, setUi] = context.storage.memory("opencode-stt", {
+  const [ui, setUi] = context.storage.memory('opencode-stt', {
     initial: {
       options: parseOptions(undefined) as Options,
-      phase: "idle" as Phase,
+      phase: 'idle' as Phase,
       startedAt: 0,
       /** Meter value while recording, 0..1. */
       level: 0,
       frame: 0,
       sidebars: 0,
       /** Label of the model (and engine) being installed; empty when nothing is. */
-      busy: "",
+      busy: '',
       /** The speech engine of the recording in progress has loaded its model. */
       ready: false,
       /** What the server last said per root session (and `home`). */
@@ -49,20 +50,20 @@ export function createState(context: Context) {
     },
   });
   // Durable, this terminal UI only: the desktop app has its own version of these.
-  const [local, updateLocal] = context.storage.store("local", { initial: { footerIcon: true } });
+  const [local, updateLocal] = context.storage.store('local', { initial: { footerIcon: true } });
 
-  const rpc = () => context.client.rpc(Stt) as any;
+  const rpc = () => context.client.rpc(Stt);
   const location = () => context.location ?? context.data.location.default();
 
   const currentSession = (): string | undefined => {
     const route = context.ui.router.current();
-    return route?.type === "session" ? route.sessionID : undefined;
+    return route?.type === 'session' ? route.sessionID : undefined;
   };
   /** Like `currentSession`, but the home screen counts too: it has the stand-in session `HOME_KEY`. */
   const viewSession = (): string | undefined => {
     const route = context.ui.router.current();
-    if (route?.type === "session") return route.sessionID;
-    return route?.type === "home" ? HOME_KEY : undefined;
+    if (route?.type === 'session') return route.sessionID;
+    return route?.type === 'home' ? HOME_KEY : undefined;
   };
   const rootOf = (sessionID: string): string => {
     if (sessionID === HOME_KEY) return HOME_KEY;
@@ -85,16 +86,17 @@ export function createState(context: Context) {
   const refresh = async (sessionID: string | undefined): Promise<void> => {
     const id = sessionID ? rootOf(sessionID) : HOME_KEY;
     try {
-      const reply = (await rpc().state({ sessionID: id })) as ServerState;
+      const reply = await rpc().state({ sessionID: id });
+      if (!isServerState(reply)) return;
       setUi((draft) => {
         (draft.states ??= {})[id] = reply;
         draft.busy = reply.busy;
         // Whoever records sets "recording" (this window, when it is the one capturing); the rest follows the server.
-        if (draft.phase !== "recording" && reply.phase !== "recording") draft.phase = reply.phase;
+        if (draft.phase !== 'recording' && reply.phase !== 'recording') draft.phase = reply.phase;
       });
     } catch (error) {
       // The server registers its RPC a moment after the TUI starts; the next event retries.
-      if ((error as any)?.type !== "rpc.unavailable") logError("tui state", error);
+      if (!isRpcUnavailable(error)) logError('tui state', error);
     }
   };
   const refreshAll = () => {
@@ -102,17 +104,21 @@ export function createState(context: Context) {
     for (const id of ids) void refresh(id === HOME_KEY ? undefined : id);
   };
 
-  const settings = (): Settings => ({ ...defaults(ui.options), ...(anyState()?.settings ?? {}), footerIcon: local.footerIcon !== false });
+  const settings = (): Settings => ({
+    ...defaults(ui.options),
+    ...(anyState()?.settings ?? {}),
+    footerIcon: local.footerIcon !== false,
+  });
   const save = (key: keyof Settings, value: Settings[keyof Settings]) => {
-    if (key === "footerIcon") return void updateLocal((draft) => void (draft.footerIcon = value as boolean));
+    if (key === 'footerIcon') return void updateLocal((draft) => void (draft.footerIcon = value as boolean));
     // Show it at once; the server's `changed` event brings the real state.
     setUi((draft) => {
-      for (const state of Object.values(draft.states ?? {})) (state.settings as any)[key] = value;
+      for (const state of Object.values(draft.states ?? {})) Object.assign(state.settings, { [key]: value });
     });
     rpc()
       .setSetting({ key, value })
       .then(() => refresh(viewSession()))
-      .catch((error: unknown) => logError("tui setSetting", error));
+      .catch((error: unknown) => logError('tui setSetting', error));
   };
   /** Forgets every change: settings follow the plugin options (or the built-in defaults) again. */
   const resetSettings = () => {
@@ -120,20 +126,24 @@ export function createState(context: Context) {
     rpc()
       .resetSettings({})
       .then(() => refresh(viewSession()))
-      .catch((error: unknown) => logError("tui resetSettings", error));
+      .catch((error: unknown) => logError('tui resetSettings', error));
   };
-  const changedSettings = (): string[] => [...(anyState()?.changed ?? []).filter((key) => key !== "footerIcon"), ...(local.footerIcon === false ? ["footerIcon"] : [])];
+  const changedSettings = (): string[] => [
+    ...(anyState()?.changed ?? []).filter((key) => key !== 'footerIcon'),
+    ...(local.footerIcon === false ? ['footerIcon'] : []),
+  ];
   const models = () => anyState()?.models ?? [];
   /** The speech model in use on the server: the setting, or the default for its machine. */
   const speechModel = (): string => anyState()?.speechModel ?? settings().speechModel;
 
   /** Toasts are for what you just asked for (a download, a click that could not be done), never for background work. */
-  const toast = (message: string, variant: Variant = "info") => context.ui.toast.show({ title: "Voice", message, variant, duration: 3000 });
+  const toast = (message: string, variant: Variant = 'info') =>
+    context.ui.toast.show({ title: 'Voice', message, variant, duration: 3000 });
   const setPhase = (phase: Phase) =>
     setUi((draft) => {
       draft.phase = phase;
       draft.level = 0;
-      if (phase === "recording") draft.startedAt = Date.now();
+      if (phase === 'recording') draft.startedAt = Date.now();
     });
 
   /**
@@ -154,14 +164,24 @@ export function createState(context: Context) {
 
   // ---------------------------------------------------------------- cost and recordings
 
-  const costFor = (sessionID: string | undefined): CostTotal | undefined => (sessionID ? states()[rootOf(sessionID)]?.cost : undefined);
+  const costFor = (sessionID: string | undefined): CostTotal | undefined =>
+    sessionID ? states()[rootOf(sessionID)]?.cost : undefined;
   /** Newest first. Subagent sessions share their parent's list. */
-  const recordingsFor = (sessionID: string | undefined): readonly Recording[] => (sessionID ? states()[rootOf(sessionID)]?.recordings ?? [] : []);
-  const removeRecording = (sessionID: string, id: string) => void rpc().removeRecording({ sessionID: rootOf(sessionID), id }).catch((error: unknown) => logError("tui removeRecording", error));
-  const markInserted = (sessionID: string, id: string) => void rpc().markInserted({ sessionID: rootOf(sessionID), id }).catch((error: unknown) => logError("tui markInserted", error));
+  const recordingsFor = (sessionID: string | undefined): readonly Recording[] =>
+    sessionID ? (states()[rootOf(sessionID)]?.recordings ?? []) : [];
+  const removeRecording = (sessionID: string, id: string) =>
+    void rpc()
+      .removeRecording({ sessionID: rootOf(sessionID), id })
+      .catch((error: unknown) => logError('tui removeRecording', error));
+  const markInserted = (sessionID: string, id: string) =>
+    void rpc()
+      .markInserted({ sessionID: rootOf(sessionID), id })
+      .catch((error: unknown) => logError('tui markInserted', error));
   /** A failure found on this side (no sox, the microphone died) becomes a recording like any other. */
   const fail = (sessionID: string, at: number, durationMs: number, label: string, detail: string) =>
-    void rpc().fail({ sessionID: rootOf(sessionID), at, durationMs, label, detail }).catch((error: unknown) => logError("tui fail", error));
+    void rpc()
+      .fail({ sessionID: rootOf(sessionID), at, durationMs, label, detail })
+      .catch((error: unknown) => logError('tui fail', error));
 
   // ---------------------------------------------------------------- home recordings
 
@@ -176,17 +196,17 @@ export function createState(context: Context) {
     if (adopting || !sessionID || !pending?.length) return;
     const info = context.data.session.get(sessionID);
     if (!info || info.parentID) return;
-    const oldest = pending[pending.length - 1]!.at;
-    const newest = pending[0]!.at;
+    const oldest = pending[pending.length - 1].at;
+    const newest = pending[0].at;
     if (info.time.created < oldest - 1000 || info.time.created - newest > ADOPT_WINDOW_MS) return;
     adopting = true;
     rpc()
       .adopt({ from: HOME_KEY, to: rootOf(sessionID) })
       .then(() => {
-        setUi((draft) => void delete (draft.states ?? {})[HOME_KEY]);
+        setUi((draft) => void delete draft.states?.[HOME_KEY]);
         refreshAll();
       })
-      .catch((error: unknown) => logError("tui adopt", error))
+      .catch((error: unknown) => logError('tui adopt', error))
       .finally(() => void (adopting = false));
   };
 
@@ -196,12 +216,12 @@ export function createState(context: Context) {
   const loadConfig = async () => {
     for (let attempt = 0; attempt < CONFIG_RETRIES; attempt++) {
       try {
-        const reply = (await rpc().config({}, { location: location() })) as Record<string, unknown>;
-        setUi((draft) => void (draft.options = parseOptions(reply)));
+        const reply = await rpc().config({}, { location: location() });
+        setUi((draft) => void (draft.options = parseOptions(isRecord(reply) ? reply : undefined)));
         refreshAll();
         return;
       } catch (error) {
-        if ((error as any)?.type !== "rpc.unavailable") return logError("tui config", error);
+        if (!isRpcUnavailable(error)) return logError('tui config', error);
         await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
       }
     }
@@ -209,26 +229,27 @@ export function createState(context: Context) {
 
   const unsubscribers: (() => void)[] = [];
   /** RPC events arrive as `{ type, data, … }`; handlers get `data`. */
-  const listen = (event: string, handler: (data: any) => void) => {
+  const listen = (event: 'status' | 'text' | 'changed', handler: (data: unknown) => void) => {
     try {
-      unsubscribers.push(rpc().events.on(event, (envelope: any) => handler(envelope?.data ?? envelope)));
+      unsubscribers.push(rpc().events.on(event, (envelope) => handler(envelope.data)));
     } catch (error) {
       logError(`tui events.on ${event}`, error);
     }
   };
-  listen("changed", () => refreshAll());
-  listen("status", (data) =>
+  listen('changed', () => refreshAll());
+  listen('status', (data) => {
+    const event = statusEvent(data);
     setUi((draft) => {
-      draft.busy = String(data?.busy ?? "");
-      draft.ready = !!data?.ready;
+      draft.busy = event.busy;
+      draft.ready = event.ready;
       // The recording phase is set by whoever records; the rest follows the server.
-      if (data?.phase !== "recording") draft.phase = data?.phase ?? "idle";
-    }),
-  );
+      if (event.phase !== 'recording') draft.phase = event.phase;
+    });
+  });
 
   let lastView: string | undefined;
   const ticker = setInterval(() => {
-    if (ui.phase !== "idle") setUi((draft) => void (draft.frame = (draft.frame + 1) % 600));
+    if (ui.phase !== 'idle') setUi((draft) => void (draft.frame = (draft.frame + 1) % 600));
     const view = viewSession();
     if (view !== lastView) {
       lastView = view;

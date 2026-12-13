@@ -4,14 +4,16 @@
  * happen on this machine: the microphone and the prompt. The text the server reports while you speak is written into
  * the prompt. One recording at a time.
  */
-import { REASON } from "../shared/recording.ts";
-import { logError } from "../system/log.ts";
-import { insertIntoComposer, type Insertion } from "./composer.ts";
-import { detectBackend, missingTool } from "../engine/devices.ts";
-import { Recorder } from "../engine/recorder.ts";
-import { HOME_KEY, type State } from "./state.ts";
 
-type Delivery = "prompt" | "send";
+import { finishReply, installReply, type StartReply, startReply, textEvent } from '../shared/dictation.ts';
+import { REASON } from '../shared/recording.ts';
+import { detectBackend, missingTool } from '../utils/devices.ts';
+import { logError } from '../utils/log.ts';
+import { type Insertion, insertIntoComposer } from './composer.ts';
+import { Recorder } from './recorder.ts';
+import { HOME_KEY, type State } from './state.ts';
+
+type Delivery = 'prompt' | 'send';
 
 /** Everything about the recording in progress on this side. */
 interface Take {
@@ -50,12 +52,13 @@ export function createPipeline(state: State) {
     current.insertion = insertIntoComposer(context.renderer, text);
   };
 
-  state.listen("text", (data) => {
+  state.listen('text', (payload) => {
+    const data = textEvent(payload);
     const current = take;
-    if (!current || current.cancelled || data?.takeId !== current.id) return;
+    if (!current || current.cancelled || data.takeId !== current.id) return;
     // The server ended the take (the engine failed, or it stopped hearing from us): stop recording here too.
     if (data.failed || data.aborted) return cancel();
-    current.text = String(data.text ?? "");
+    current.text = data.text;
     show(current, current.text);
   });
 
@@ -63,44 +66,61 @@ export function createPipeline(state: State) {
 
   const start = async () => {
     const sessionID = state.viewSession();
-    if (!sessionID) return toast("Open a session or the home screen before using voice input", "warning");
+    if (!sessionID) return toast('Open a session or the home screen before using voice input', 'warning');
     const now = Date.now();
     const missing = missingTool();
     if (missing) return state.fail(sessionID, now, 0, missing.label, missing.detail);
 
-    setPhase("recording");
-    let reply: any;
+    setPhase('recording');
+    let reply: StartReply;
     try {
-      reply = await state.rpc().start({ sessionID: state.rootOf(sessionID) });
+      reply = startReply(await state.rpc().start({ sessionID: state.rootOf(sessionID) }));
     } catch (error) {
-      logError("tui start", error);
-      setPhase("idle");
-      return toast(`Couldn't start: ${(error as Error)?.message ?? error}`, "error");
+      logError('tui start', error);
+      setPhase('idle');
+      return toast(`Couldn't start: ${(error as Error)?.message ?? error}`, 'error');
     }
-    if (!reply?.ok) {
+    if (!reply.ok || !reply.takeId) {
       // Otherwise the server already recorded why (no model, not installed, …) as a failed recording.
-      setPhase("idle");
-      if (reply?.busy) toast(String(reply.error), "warning");
+      setPhase('idle');
+      if (reply.busy) toast(String(reply.error), 'warning');
       return;
     }
-    const current: Take = { id: reply.takeId, sessionID, at: now, bytes: 0, sending: Promise.resolve(), detached: false, text: "", cancelled: false };
+    const current: Take = {
+      id: reply.takeId,
+      sessionID,
+      at: now,
+      bytes: 0,
+      sending: Promise.resolve(),
+      detached: false,
+      text: '',
+      cancelled: false,
+    };
     take = current;
     recorder.start({
       backend,
       mic: settings().mic || undefined,
       onAudio: (pcm) => {
         current.bytes += pcm.length;
-        const block = Buffer.from(pcm).toString("base64");
-        current.sending = current.sending.then(() => state.rpc().audio({ takeId: current.id, pcm: block }).catch(() => {}));
+        const block = Buffer.from(pcm).toString('base64');
+        current.sending = current.sending.then(() =>
+          state
+            .rpc()
+            .audio({ takeId: current.id, pcm: block })
+            .catch(() => {}),
+        );
       },
       onLevel: state.pushLevel,
       onFailure: (message) => {
-        if (take !== current || ui.phase !== "recording") return;
+        if (take !== current || ui.phase !== 'recording') return;
         take = undefined;
         current.cancelled = true;
         current.insertion?.remove();
-        void state.rpc().cancel({ takeId: current.id }).catch(() => {});
-        setPhase("idle");
+        void state
+          .rpc()
+          .cancel({ takeId: current.id })
+          .catch(() => {});
+        setPhase('idle');
         state.fail(sessionID, now, Date.now() - now, REASON.mic, message);
       },
     });
@@ -110,10 +130,10 @@ export function createPipeline(state: State) {
 
   /** `send`: the text straight to the session. `prompt`: it stays in the prompt. */
   const deliver = async (current: Take, text: string, how: Delivery): Promise<boolean> => {
-    if (how === "send" && current.sessionID !== HOME_KEY) {
+    if (how === 'send' && current.sessionID !== HOME_KEY) {
       // The prompt can hold text typed before dictating: submit the prompt itself so that text goes along.
       if (current.insertion && !current.detached && current.insertion.replace(text)) {
-        context.keymap.dispatch("prompt.submit");
+        context.keymap.dispatch('prompt.submit');
         return true;
       }
       if (!current.detached) current.insertion?.remove();
@@ -122,32 +142,33 @@ export function createPipeline(state: State) {
     }
     if (current.insertion && !current.detached) return current.insertion.replace(text);
     // Nothing was placed while you spoke (a very short take, or nothing was focused): try once now.
-    if (!current.insertion && state.viewSession() === current.sessionID) return insertIntoComposer(context.renderer, text) !== undefined;
+    if (!current.insertion && state.viewSession() === current.sessionID)
+      return insertIntoComposer(context.renderer, text) !== undefined;
     return false;
   };
 
   const finish = async (how: Delivery) => {
     const current = take;
-    if (!current) return setPhase("idle");
+    if (!current) return setPhase('idle');
     take = undefined;
-    setPhase("transcribing");
+    setPhase('transcribing');
     try {
       // sox flushes its last samples before this resolves, so everything recorded was handed on.
       await recorder.stop();
       await current.sending;
-      const reply = (await state.rpc().finish({ takeId: current.id })) as { ok: boolean; text?: string; recording?: { id: string } };
-      if (!reply?.ok || !reply.text) {
+      const reply = finishReply(await state.rpc().finish({ takeId: current.id }));
+      if (!reply.ok || !reply.text) {
         current.insertion?.remove();
         return;
       }
       const inserted = await deliver(current, reply.text, how);
       if (inserted && reply.recording?.id) state.markInserted(current.sessionID, reply.recording.id);
     } catch (error) {
-      logError("tui pipeline", error);
+      logError('tui pipeline', error);
       state.fail(current.sessionID, current.at, Date.now() - current.at, REASON.error, (error as Error).message);
     } finally {
       current.cancelled = true;
-      setPhase("idle");
+      setPhase('idle');
     }
   };
 
@@ -159,11 +180,11 @@ export function createPipeline(state: State) {
     if (!model || ui.busy) return;
     toast(`Installing ${model.label} (${model.size})…`);
     try {
-      const reply = (await state.rpc().install({ id })) as { ok: boolean; error?: string };
-      if (!reply?.ok) return toast(reply?.error ?? "Install failed", "error");
-      toast(`${model.label} is ready and selected`, "success");
+      const reply = installReply(await state.rpc().install({ id }));
+      if (!reply.ok) return toast(reply.error ?? 'Install failed', 'error');
+      toast(`${model.label} is ready and selected`, 'success');
     } catch (error) {
-      toast(`Install failed: ${(error as Error)?.message ?? error}`, "error");
+      toast(`Install failed: ${(error as Error)?.message ?? error}`, 'error');
     }
     void state.refresh(state.viewSession());
   };
@@ -172,9 +193,10 @@ export function createPipeline(state: State) {
   const insertRecording = (sessionID: string, id: string): boolean => {
     const recording = state.recordingsFor(sessionID).find((item) => item.id === id);
     if (!recording?.ok || !recording.text) return false;
-    const insertion = state.viewSession() === sessionID ? insertIntoComposer(context.renderer, recording.text) : undefined;
+    const insertion =
+      state.viewSession() === sessionID ? insertIntoComposer(context.renderer, recording.text) : undefined;
     if (!insertion) {
-      toast("Put the cursor in the prompt first, then try again", "warning");
+      toast('Put the cursor in the prompt first, then try again', 'warning');
       return false;
     }
     state.markInserted(sessionID, id);
@@ -183,24 +205,27 @@ export function createPipeline(state: State) {
 
   function cancel() {
     const current = take;
-    if (ui.phase !== "recording" || !current) return;
+    if (ui.phase !== 'recording' || !current) return;
     take = undefined;
     current.cancelled = true;
     recorder.cancel();
-    void state.rpc().cancel({ takeId: current.id }).catch(() => {});
+    void state
+      .rpc()
+      .cancel({ takeId: current.id })
+      .catch(() => {});
     current.insertion?.remove();
-    setPhase("idle");
+    setPhase('idle');
   }
 
   return {
     /** The record key: starts a recording, or stops it and leaves the text in the prompt. */
     record: () => {
-      if (ui.phase === "recording") return void finish("prompt");
-      if (ui.phase === "idle") void start();
+      if (ui.phase === 'recording') return void finish('prompt');
+      if (ui.phase === 'idle') void start();
     },
     /** Stops the recording and sends the transcript without editing. */
     submit: () => {
-      if (ui.phase === "recording") void finish("send");
+      if (ui.phase === 'recording') void finish('send');
     },
     cancel,
     install,
@@ -209,7 +234,10 @@ export function createPipeline(state: State) {
       const current = take;
       if (current) {
         current.cancelled = true;
-        void state.rpc().cancel({ takeId: current.id }).catch(() => {});
+        void state
+          .rpc()
+          .cancel({ takeId: current.id })
+          .catch(() => {});
       }
       recorder.cancel();
     },

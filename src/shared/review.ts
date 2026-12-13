@@ -27,6 +27,7 @@ export function takeCompleted(text: string): Taken {
   const done: string[] = [];
   let consumed = text.length - text.trimStart().length;
   for (const match of text.matchAll(BOUNDARY)) {
+    // biome-ignore lint/style/noNonNullAssertion: every match of matchAll has an index
     const at = match.index!;
     if (at < consumed) continue;
     const sentence = text.slice(consumed, at).trim();
@@ -45,6 +46,7 @@ function spansOf(text: string): Span[] {
   const spans: Span[] = [];
   let start = text.length - text.trimStart().length;
   for (const match of text.matchAll(BOUNDARY)) {
+    // biome-ignore lint/style/noNonNullAssertion: every match of matchAll has an index
     const at = match.index!;
     if (at > start) spans.push({ start, end: at });
     start = at + match[0].length;
@@ -67,7 +69,7 @@ export function planReview(text: string, window: number): ReviewPlan | undefined
   const spans = spansOf(text);
   if (spans.length === 0) return undefined;
   const first = window <= 0 ? 0 : Math.max(0, spans.length - window);
-  const start = spans[first]!.start;
+  const start = spans[first].start;
   return { context: text.slice(0, start).trim(), target: text.slice(start).trim(), start };
 }
 

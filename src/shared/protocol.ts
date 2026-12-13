@@ -1,4 +1,4 @@
-import type { CallUsage } from "./cost.ts";
+import type { CallUsage } from './cost.ts';
 
 /** What the TUI sends to the server's `normalize` method (the review call). */
 export interface NormalizeInput {

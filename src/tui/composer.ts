@@ -1,4 +1,4 @@
-import { joinPrompt } from "../shared/text.ts";
+import { joinPrompt } from '../shared/text.ts';
 
 interface Editable {
   insertText(text: string): void;
@@ -7,7 +7,7 @@ interface Editable {
   cursorOffset?: number;
 }
 
-const editable = (value: unknown): value is Editable => typeof (value as Editable | null)?.insertText === "function";
+const editable = (value: unknown): value is Editable => typeof (value as Editable | null)?.insertText === 'function';
 
 /** Length of the text two strings start with in common. */
 function commonPrefix(a: string, b: string): number {
@@ -22,7 +22,8 @@ function commonPrefix(a: string, b: string): number {
  * exactly, so an unclear case gives undefined rather than a wrong guess.
  */
 export function locate(before: string, after: string, addition: string, cursor?: number): number | undefined {
-  const fits = (at: number) => at >= 0 && at <= before.length && after === before.slice(0, at) + addition + before.slice(at);
+  const fits = (at: number) =>
+    at >= 0 && at <= before.length && after === before.slice(0, at) + addition + before.slice(at);
   if (cursor !== undefined && fits(cursor)) return cursor;
   const prefix = commonPrefix(before, after);
   for (let at = prefix; at >= Math.max(0, prefix - addition.length); at--) if (fits(at)) return at;
@@ -48,22 +49,23 @@ export function insertIntoComposer(renderer: unknown, text: string): Insertion |
   const focused = (renderer as { currentFocusedRenderable?: unknown } | undefined)?.currentFocusedRenderable;
   if (!editable(focused)) return undefined;
   try {
-    const before = focused.plainText ?? "";
-    const cursor = typeof focused.cursorOffset === "number" ? focused.cursorOffset : undefined;
+    const before = focused.plainText ?? '';
+    const cursor = typeof focused.cursorOffset === 'number' ? focused.cursorOffset : undefined;
     const addition = joinPrompt(before, text);
     if (!addition) return undefined;
     // The separator in front (a space, unless the prompt is empty or ends in whitespace) stays when swapping.
     const lead = addition.length - addition.trimStart().length;
     focused.insertText(addition);
 
-    const after = focused.plainText ?? "";
+    const after = focused.plainText ?? '';
     const start = locate(before, after, addition, cursor);
     let current = after;
     let length = addition.length;
     return {
-      intact: () => (focused.plainText ?? "") === current,
+      intact: () => (focused.plainText ?? '') === current,
       replace: (option) => {
-        if (start === undefined || typeof focused.setText !== "function" || (focused.plainText ?? "") !== current) return false;
+        if (start === undefined || typeof focused.setText !== 'function' || (focused.plainText ?? '') !== current)
+          return false;
         try {
           const inserted = addition.slice(0, lead) + option.trim();
           const next = current.slice(0, start) + inserted + current.slice(start + length);
@@ -80,13 +82,14 @@ export function insertIntoComposer(renderer: unknown, text: string): Insertion |
         }
       },
       remove: () => {
-        if (start === undefined || typeof focused.setText !== "function" || (focused.plainText ?? "") !== current) return false;
+        if (start === undefined || typeof focused.setText !== 'function' || (focused.plainText ?? '') !== current)
+          return false;
         try {
           focused.setText(current.slice(0, start) + current.slice(start + length));
           try {
             focused.cursorOffset = start;
           } catch {}
-          current = focused.plainText ?? "";
+          current = focused.plainText ?? '';
           length = 0;
           return true;
         } catch {

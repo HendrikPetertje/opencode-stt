@@ -20,15 +20,15 @@ export interface Recording {
 
 /** Short failure reasons, small enough for the sidebar. */
 export const REASON = {
-  tooShort: "too short",
-  noAudio: "no audio",
-  noSpeech: "no speech",
-  noModel: "no model",
-  noEngine: "not installed",
-  engine: "engine failed",
-  mic: "mic error",
-  interrupted: "interrupted",
-  error: "error",
+  tooShort: 'too short',
+  noAudio: 'no audio',
+  noSpeech: 'no speech',
+  noModel: 'no model',
+  noEngine: 'not installed',
+  engine: 'engine failed',
+  mic: 'mic error',
+  interrupted: 'interrupted',
+  error: 'error',
 } as const;
 
 /** Recordings kept per session. */
@@ -41,7 +41,8 @@ export function withRecording(list: readonly Recording[], recording: Recording):
   return [recording, ...list.filter((item) => item.id !== recording.id)].slice(0, MAX_RECORDINGS);
 }
 
-export const withoutRecording = (list: readonly Recording[], id: string): Recording[] => list.filter((item) => item.id !== id);
+export const withoutRecording = (list: readonly Recording[], id: string): Recording[] =>
+  list.filter((item) => item.id !== id);
 
 export const withInserted = (list: readonly Recording[], id: string): Recording[] =>
   list.map((item) => (item.id === id ? { ...item, inserted: true } : item));

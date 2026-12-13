@@ -1,4 +1,4 @@
-/** What the UI can ask for; built in tui.tsx from the modal and the pipeline, so components never import either. */
+/** What the UI can ask for; built in app.tsx from the modal and the pipeline, so components never import either. */
 export interface Actions {
   /** Opens the modal on the recordings, optionally with one selected. */
   open(sessionID: string | undefined, recordID?: string): void;

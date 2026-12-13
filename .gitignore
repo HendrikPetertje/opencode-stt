@@ -1,5 +1,4 @@
 .DS_Store
-bun.lock
 dist
 node_modules
-node_modules/
+bun.lock

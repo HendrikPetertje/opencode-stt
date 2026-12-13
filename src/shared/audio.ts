@@ -1,4 +1,6 @@
-export type Backend = "coreaudio" | "pulseaudio" | "default";
+import { field } from './values.ts';
+
+export type Backend = 'coreaudio' | 'pulseaudio' | 'default';
 
 export interface InputDevice {
   /** Passed to sox. */
@@ -12,24 +14,24 @@ const BYTES_PER_SAMPLE = 2;
 export const BYTES_PER_SECOND = SAMPLE_RATE * BYTES_PER_SAMPLE;
 
 export function recordArgs(backend: Backend, mic: string | undefined): string[] {
-  if (backend === "pulseaudio") return ["-t", "pulseaudio", mic || "default"];
-  if (backend === "coreaudio" && mic) return ["-t", "coreaudio", mic];
-  return ["-d"];
+  if (backend === 'pulseaudio') return ['-t', 'pulseaudio', mic || 'default'];
+  if (backend === 'coreaudio' && mic) return ['-t', 'coreaudio', mic];
+  return ['-d'];
 }
 
 /** Raw 16 kHz mono 16-bit samples on stdout: the plugin measures the level and passes the samples on to the sidecar. */
 export function outputArgs(): string[] {
-  return ["-t", "raw", "-r", String(SAMPLE_RATE), "-c", "1", "-b", "16", "-e", "signed-integer", "-"];
+  return ['-t', 'raw', '-r', String(SAMPLE_RATE), '-c', '1', '-b', '16', '-e', 'signed-integer', '-'];
 }
 
 export function parsePactlSources(json: string): InputDevice[] {
-  const data = JSON.parse(json);
-  return (Array.isArray(data) ? data : [])
-    .filter((source: any) => source?.name && !String(source.name).endsWith(".monitor"))
-    .map((source: any) => ({
-      name: source.name,
-      label: source.description ? `${source.description} (${source.name})` : source.name,
-    }));
+  const data: unknown = JSON.parse(json);
+  return (Array.isArray(data) ? data : []).flatMap((source: unknown): InputDevice[] => {
+    const name = field(source, 'name');
+    const description = field(source, 'description');
+    if (!name || String(name).endsWith('.monitor')) return [];
+    return [{ name: String(name), label: description ? `${description} (${name})` : String(name) }];
+  });
 }
 
 /** Root mean square of 16-bit little-endian samples, 0..1. */

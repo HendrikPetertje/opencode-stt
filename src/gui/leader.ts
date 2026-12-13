@@ -6,7 +6,13 @@
  *
  * A bind is `<leader>d`, `<leader>shift+k`, `ctrl+r`. The leader chord comes from the plugin option `leader`.
  */
-export const DEFAULT_LEADER = "ctrl+o";
+declare global {
+  interface Window {
+    __opencodeLeader?: { armedUntil: number };
+  }
+}
+
+export const DEFAULT_LEADER = 'ctrl+o';
 const ARMED_MS = 1500;
 
 interface Chord {
@@ -18,15 +24,30 @@ interface Chord {
 }
 
 function parse(spec: string): Chord {
-  const parts = spec.toLowerCase().split("+").map((part) => part.trim());
-  const key = parts.pop() ?? "";
+  const parts = spec
+    .toLowerCase()
+    .split('+')
+    .map((part) => part.trim());
+  const key = parts.pop() ?? '';
   const mods = new Set(parts);
-  return { key: key === "return" ? "enter" : key === "space" ? " " : key, ctrl: mods.has("ctrl"), alt: mods.has("alt") || mods.has("option"), shift: mods.has("shift"), meta: mods.has("meta") || mods.has("cmd") || mods.has("super") };
+  return {
+    key: key === 'return' ? 'enter' : key === 'space' ? ' ' : key,
+    ctrl: mods.has('ctrl'),
+    alt: mods.has('alt') || mods.has('option'),
+    shift: mods.has('shift'),
+    meta: mods.has('meta') || mods.has('cmd') || mods.has('super'),
+  };
 }
 
 function matches(event: KeyboardEvent, chord: Chord): boolean {
   const key = event.key.toLowerCase();
-  return key === chord.key && event.ctrlKey === chord.ctrl && event.altKey === chord.alt && event.metaKey === chord.meta && (chord.shift ? event.shiftKey : true);
+  return (
+    key === chord.key &&
+    event.ctrlKey === chord.ctrl &&
+    event.altKey === chord.alt &&
+    event.metaKey === chord.meta &&
+    (chord.shift ? event.shiftKey : true)
+  );
 }
 
 export interface Binding {
@@ -36,13 +57,17 @@ export interface Binding {
 }
 
 export function installLeader(leader: string | undefined, bindings: Binding[]): () => void {
-  const shared = ((window as any).__opencodeLeader ??= { armedUntil: 0 }) as { armedUntil: number };
+  const shared = (window.__opencodeLeader ??= { armedUntil: 0 });
   const leaderChord = parse(leader || DEFAULT_LEADER);
   const entries = bindings
-    .filter((binding): binding is Binding & { bind: string } => !!binding.bind && binding.bind !== "none")
+    .filter((binding): binding is Binding & { bind: string } => !!binding.bind && binding.bind !== 'none')
     .map((binding) => {
-      const viaLeader = binding.bind.startsWith("<leader>");
-      return { viaLeader, chord: parse(viaLeader ? binding.bind.slice("<leader>".length) : binding.bind), run: binding.run };
+      const viaLeader = binding.bind.startsWith('<leader>');
+      return {
+        viaLeader,
+        chord: parse(viaLeader ? binding.bind.slice('<leader>'.length) : binding.bind),
+        run: binding.run,
+      };
     });
 
   const onKey = (event: KeyboardEvent) => {
@@ -60,6 +85,6 @@ export function installLeader(leader: string | undefined, bindings: Binding[]): 
     if (armed) queueMicrotask(() => void (shared.armedUntil = 0));
     hit.run();
   };
-  document.addEventListener("keydown", onKey, true);
-  return () => document.removeEventListener("keydown", onKey, true);
+  document.addEventListener('keydown', onKey, true);
+  return () => document.removeEventListener('keydown', onKey, true);
 }
