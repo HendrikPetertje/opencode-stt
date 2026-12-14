@@ -31,8 +31,9 @@ An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x) with three halves loaded fr
     `src/gui/leader.ts` (leader chord `ctrl+o`, option `leader`). Home screen: no composer and no pill, so
     `HomeDictate` (slot `window.bottom`, `position: fixed`; `HOME_BUTTON` sets the offset) draws a Dictate button (always
     the full label, `hideIdle` is ignored there) with a settings gear that fades in beside it on hover. An invisible
-    hit area (`inset` on the `z-index: -1` div) keeps the hover alive around the button and the gear. A Home take is
-    filed under `home` and nothing is typed; the first chat not in `homeSeen` (the sessions that existed when the take
+    hit area (`inset` on the `z-index: -1` div) keeps the hover alive around the button and the gear. A Home take (also a draft chat before its folder is chosen: the host gives plugins no composer there) is
+    filed under `home`; the text is typed into the page's own prompt element when `src/gui/prompt.ts` finds one (best effort,
+    host markup, re-check after upgrades), else copied to the clipboard; the first chat not in `homeSeen` (the sessions that existed when the take
     ended) adopts it (`adopt`), and the user inserts it from that chat's Voice tab. While loading, finishing or reviewing
     the Home button crossfades the recording animation and an orange spinner (`StateIcon`).
     **Gear in a chat**: a pill (`ComposerPill`) can hold no second icon and has no hover, so `SessionGear` (same slot)

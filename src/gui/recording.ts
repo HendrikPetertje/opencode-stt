@@ -2,6 +2,7 @@ import { finishReply, startReply, statusEvent, textEvent } from '../shared/dicta
 import { joinPrompt } from '../shared/text.ts';
 import { field } from '../shared/values.ts';
 import { type Capture, openMicrophone, toBase64 } from './capture.ts';
+import { findPrompt, type PromptField, promptField } from './prompt.ts';
 import { playStart, playStop } from './sounds.ts';
 import { errorText, type Session, type State } from './state.ts';
 
@@ -16,6 +17,8 @@ interface Take {
   detached: boolean;
   /** Audio blocks go to the server one after the other, so they arrive in order. */
   sending: Promise<unknown>;
+  /** Without a session (Home, a draft) the page's own prompt element, when there is one. */
+  field?: PromptField;
   capture?: Capture;
 }
 
@@ -29,12 +32,13 @@ export function createRecording(state: State) {
   /** Sessions that existed when a Home recording ended; a chat that is not among them adopts the recording. */
   let homeSeen: Set<string> | undefined;
   const composerOf = () => ctx.screen.current()?.composer;
+  const fieldOf = (t: Take): PromptField | undefined => (t.session ? composerOf() : t.field);
 
   const onText = (payload: unknown) => {
     const data = textEvent(payload);
     if (take && data.takeId === take.takeId && (data.failed || data.aborted)) return void cancel();
     if (!take || data.takeId !== take.takeId || take.detached) return;
-    const composer = composerOf();
+    const composer = fieldOf(take);
     if (!composer) return;
     // The prompt was edited since we last wrote it: leave it alone from here on.
     if (take.lastWritten !== undefined && composer.text() !== take.lastWritten) {
@@ -47,11 +51,14 @@ export function createRecording(state: State) {
     take.lastWritten = next;
   };
 
-  // Without a session (Home) there is no composer: the take is filed under the home screen, and the first chat
-  // started afterwards adopts it.
+  // Without a session (Home, a draft) the host gives no composer: the text goes into the page's prompt element when
+  // one is found, else to the clipboard. The take is filed under the home screen, and the first chat started
+  // afterwards adopts it.
   const start = async (session: Session) => {
     if (take) return;
-    const composer = composerOf();
+    const prompt = session ? undefined : findPrompt();
+    const inPage = prompt && promptField(prompt);
+    const composer = session ? composerOf() : inPage;
     if (session && !composer) return toast('Open a session to dictate into its prompt', 'error');
     const current: Take = {
       takeId: '',
@@ -60,6 +67,7 @@ export function createRecording(state: State) {
       lastWritten: undefined,
       detached: false,
       sending: Promise.resolve(),
+      field: inPage,
     };
     take = current;
     const chime = chimeOn() ? playStart() : Promise.resolve();
@@ -107,12 +115,9 @@ export function createRecording(state: State) {
       if (chimeOn()) void playStop();
       await current.sending;
       const reply = finishReply(await rpc().finish({ takeId: current.takeId }));
-      if (!current.session) {
-        homeSeen = new Set(ctx.sessions.list().map((s) => s.id));
-        if (reply.ok && reply.text)
-          toast('Recording saved', 'success', 'It shows in the Voice tab of the chat you start next.');
-      }
-      const composer = current.session ? ctx.screen.current()?.composer : undefined;
+      if (!current.session) homeSeen = new Set(ctx.sessions.list().map((s) => s.id));
+      const composer = fieldOf(current);
+      let inserted = false;
       if (
         reply.ok &&
         reply.text &&
@@ -121,7 +126,21 @@ export function createRecording(state: State) {
         composer.text() === (current.lastWritten ?? current.base)
       ) {
         composer.setText(`${current.base}${joinPrompt(current.base, reply.text)}`);
+        inserted = true;
         if (reply.recording?.id) void rpc().markInserted({ sessionID: current.session?.id, id: reply.recording.id });
+      }
+      if (!current.session && reply.ok && reply.text && !inserted) {
+        const copied = await navigator.clipboard.writeText(reply.text).then(
+          () => true,
+          () => false,
+        );
+        toast(
+          copied ? 'Copied to the clipboard' : 'Recording saved',
+          'success',
+          copied
+            ? 'No prompt to type into here: paste it. It also shows in the Voice tab of the chat you start next.'
+            : 'It shows in the Voice tab of the chat you start next.',
+        );
       }
       if (!reply.ok) toast('Nothing recorded', 'default', reply.recording?.detail);
     } catch (error) {
