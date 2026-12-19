@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "opencode-stt"
+name = "Voice dictation"
+version = "1.0.1"
+contract = "1.22"
+entry = "init.js"
+description = "Dictate into the prompt: records with the microphone, a speech model on the server turns it into text."
+capabilities = ["server-rpc", "workspace-write", "process"]

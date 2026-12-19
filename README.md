@@ -9,7 +9,7 @@ finish. Only speech-to-text: there is no text-to-speech.
 
 The speech engine, the review and everything remembered (settings, recordings,
 cost) live on the OpenCode server, shared by the terminal UI and the desktop
-app. Each of them only captures the microphone and writes into its own prompt. The
+app. Both the terminal UI and the desktop app record the microphone with `sox` and write into their own prompt. The
 review goes through the server half, the same way [auto-mode](../auto-mode/README.md)
 calls its reviewer, so it uses whatever providers you have configured (GitHub
 Copilot, Anthropic, a local model...) and no extra API key. Only one window records
@@ -43,7 +43,7 @@ Nothing pops up for recordings; the sidebar widget shows what is happening.
 
 ## Requirements
 
-- OpenCode V2
+- OpenCode 2.6.4 or newer (see [Compatibility](#compatibility))
 - `sox` on your `PATH`: `brew install sox`
 - `uv` (recommended: `brew install uv`) or Python 3.11+. The plugin makes its
   own Python environments; nothing is installed into your system Python
@@ -53,6 +53,16 @@ Nothing pops up for recordings; the sidebar widget shows what is happening.
 
 On Linux, sox records through PulseAudio when `pactl` is available. macOS is
 what this plugin is used on, so Linux is untested.
+
+## Compatibility
+
+Version 2.0 needs **OpenCode 2.6.4 or newer**. Check yours with `opencode --version`.
+
+- The server and terminal parts use `@opencode/plugin` 2.6 (`peerDependencies` says `^2.6.4`).
+- The desktop part is written for the Rust desktop app (plugin contract 1.22, OpenCode 2.6.x). OpenCode dropped the
+  Electron `@opencode/plugin/gui` API in 2.6, and the desktop app no longer loads Electron GUI bundles, so the
+  desktop part of version 1.x does nothing there.
+- On an older OpenCode, stay on version 1.x (git tag `v1.0.1`, or `@hendrikpeter/opencode-stt@1`).
 
 ## Installation
 
@@ -240,28 +250,36 @@ option affects every setting you have not touched.
 
 ## Desktop app
 
-The plugin has a part for OpenCode Desktop (`gui.tsx`, the `./gui-experimental` export). It records from the
-microphone of the desktop window (macOS asks for permission once) and streams it to the server:
+The plugin has a part for OpenCode Desktop (`gui/plugin.toml`, the `./gui-experimental` export). It records the
+microphone with `sox` (see below) and shows the text in the prompt:
 
+- **Pill above the prompt:** **Dictate** starts a recording. While recording it shows the animation and a clock, and a
+  click stops it; while the model loads, or the take is finishing or being reviewed, it shows a spinner.
+  "recording elsewhere" means another window is recording.
+- **Start screen:** a **Dictate** button in the titlebar with a settings gear beside it. There is no prompt to type
+  into there, so the text is copied to the clipboard, and the chat you start next shows it in its Voice tab.
 - **Header mic:** opens the **Voice** tab in the side region: the session's recordings (click one to expand it, then
-  insert, copy or delete) and a sticky **settings** button.
-- **Settings dialog:** speech model (installable), language, chunk size, microphone, review on/off, review window,
-  reviewer model, and **Dictate button** (show the button above the prompt while idle; it always shows while
-  recording). The settings are shared with the terminal UI, except the microphone and the button, which are per app.
-- **Pill above the prompt:** **Dictate** starts a recording. While recording it shows the animation and a clock;
-  hover the animation for a red stop button. "recording elsewhere" means another window is recording.
-- **Keys:** `ctrl+r` start/stop, `<leader>r` stop, `<leader>v` open the tab (the same options as the terminal; leader
-  `ctrl+o`, option `leader`), and `/voice`. No dictation on the start screen: it has no prompt to write into yet.
+  insert, copy or delete) and a **Settings** button.
+- **Settings dialog:** a table: speech model (installable), language, chunk size, microphone, Dictate button (show the
+  pill above the prompt while idle; it always shows while dictating), start and stop sounds, review on/off, review
+  window and reviewer model. Click a row to change it. The settings are shared with the terminal UI, except the
+  button and the sounds, which are per app.
+- **Keys:** `recordKeybind` starts and stops (default `mod+r` here, `ctrl+r` in the terminal), `keybind` opens the tab, and `/voice` records. The
+  `<leader>` forms have no desktop equivalent (give a key chord such as `mod+shift+v` instead).
+- **`sox` records, in the window.** The desktop's own microphone API hands over its audio only when a capture ends,
+  so the window runs `sox` itself (through the host's Process service, the `process` capability) and pushes the audio
+  to the server while you speak, as the terminal does: the text comes in live. Install `sox` (`brew install sox`);
+  the app looks in Homebrew's folders and on `PATH`. macOS asks for microphone permission for OpenCode, the
+  microphone setting is the one the terminal uses, and a recording is not limited in length.
 
-From npm the bundle is included. From git, build it once (the bundle is not committed, `dist/` is ignored):
+From npm the bundle is included. From git, build it once (`gui/init.js` is not committed):
 
 ```bash
 cd ~/.config/opencode/configured-plugins/opencode-stt
 bun install && bun run build
 ```
 
-Then restart OpenCode once so its background service offers the desktop part (`opencode api get /api/plugin` lists
-`"gui": true`).
+Then restart OpenCode once so its background service offers the desktop part.
 
 The terminal also has a **Footer mic icon** setting (on by default): a mic at the left of the footer; click to record.
 
@@ -331,8 +349,8 @@ All optional. The modal's choices override all but the keys and `prompt`.
 | `keybind` | `<leader>v` | Open the settings |
 | `recordKeybind` | `ctrl+r` | Record / stop |
 | `submitKeybind` | `<leader>r` | Stop and send |
+| `iconOnly` | `false` | Desktop: the start screen's top bar shows only the icons (the text moves into the tooltip) |
 | `enterSends` | `true` | Enter also stops and sends, but only while recording |
-| `leader` | `ctrl+o` | Desktop app only: the leader chord for `<leader>` keys (the terminal uses `cli.json`) |
 
 ## Troubleshooting
 

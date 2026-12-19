@@ -31,6 +31,8 @@ export interface ServerState {
   /** Keys of `settings` that differ from the plugin options. */
   changed: string[];
   options: { keybind: string; recordKeybind: string; submitKeybind: string; modelsDir: string | null };
+  /** How the machine records (sox's driver): the window starts sox with it. */
+  backend: 'coreaudio' | 'pulseaudio' | 'default';
   speechModel: string;
   defaultSpeechModel: string;
   models: ModelInfo[];

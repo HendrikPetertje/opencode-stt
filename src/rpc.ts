@@ -24,6 +24,7 @@ export const Stt = Rpc.define({
     markInserted: { input: object, output: object },
     fail: { input: object, output: object },
     adopt: { input: object, output: object },
+    configFile: { input: object, output: object },
   },
   events: {
     status: { schema: object },

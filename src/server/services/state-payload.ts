@@ -2,11 +2,15 @@ import { emptyCost } from '../../shared/cost.ts';
 import type { ModelInfo, ServerState } from '../../shared/dictation.ts';
 import { defaultModelId, engineSupported, MODELS, RUNTIMES } from '../../shared/models.ts';
 import { changed, defaults, speechModelId } from '../../shared/settings.ts';
+import { detectBackend } from '../../utils/devices.ts';
 import { json } from '../../utils/json.ts';
 import { modelPath, modelsFolder, runtimeReady } from '../engine/installed.ts';
 import { settingsOf } from '../repositories/store.ts';
 import type { Dictation, StartInput } from '../types.ts';
 import { HOME_KEY } from './review.ts';
+
+let detected: ReturnType<typeof detectBackend> | undefined;
+const backend = () => (detected ??= detectBackend());
 
 const modelList = (d: Dictation): ModelInfo[] =>
   MODELS.map((model) => ({
@@ -34,6 +38,7 @@ export const state = async (d: Dictation, input: StartInput): Promise<ServerStat
     busy: d.busy,
     takeId: d.take?.id ?? null,
     takeSessionID: d.take?.sessionID ?? null,
+    backend: backend(),
     settings: current,
     changed: changed(current, defaults(d.options)),
     options: {

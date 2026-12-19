@@ -5,9 +5,9 @@ the flows, and the traps. User docs are in `README.md`.
 
 ## What it is
 
-An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x) with three halves loaded from one package (`package.json`
-`exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./gui-experimental` -> `dist/gui-experimental.cjs`, built from
-`gui.tsx`), plus a Python **sidecar** (`sidecar/stt_sidecar.py`) that runs the speech model. Speech-to-text only.
+An OpenCode **V2** plugin (`@opencode/plugin` 2.6.4+) with three halves loaded from one package (`package.json`
+`exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./gui-experimental` -> `gui/plugin.toml`, whose `init.js` is built from
+`src/gui/entry.ts`), plus a Python **sidecar** (`sidecar/stt_sidecar.py`) that runs the speech model. Speech-to-text only.
 
 **The server owns dictation; clients only capture audio and show text.**
 
@@ -22,29 +22,32 @@ An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x) with three halves loaded fr
     terminal's microphone permission applies). A thin client: `state.ts` mirrors the server's `state` per session,
     `pipeline.ts` records, pushes audio and inserts text (`composer.ts`). The only setting it keeps itself is
     `footerIcon` (TUI durable storage).
-  - **Desktop** (`gui.tsx`): records with the browser microphone (`getUserMedia`, ScriptProcessor at 16 kHz) and has
-    its own `prefs` store (`micId`, `hideIdle`, `chime`). Header mic button -> Voice tab in the side region
-    (recordings, sticky settings button); the header button shows only while `hideIdle` is on (otherwise the pill's
-    gear is the way in); settings dialog; a `ComposerPill` above the prompt (start, then animation + clock, red
-    stop on hover of the icon, via a `:hover` rule inside the animated SVG; while the model loads or the take is
-    finishing/reviewing an orange `spinner.svg` icon, the clock resting at 0:00 until `ready`); `<leader>`/`ctrl+r` keys through
-    `src/gui/leader.ts` (leader chord `ctrl+o`, option `leader`). Home screen: no composer and no pill, so
-    `HomeDictate` (slot `window.bottom`, `position: fixed`; `HOME_BUTTON` sets the offset) draws a Dictate button (always
-    the full label, `hideIdle` is ignored there) with a settings gear that fades in beside it on hover. An invisible
-    hit area (`inset` on the `z-index: -1` div) keeps the hover alive around the button and the gear. A Home take (also a draft chat before its folder is chosen: the host gives plugins no composer there) is
-    filed under `home`; the text is typed into the page's own prompt element when `src/gui/prompt.ts` finds one (best effort,
-    host markup, re-check after upgrades), else copied to the clipboard; the first chat not in `homeSeen` (the sessions that existed when the take
-    ended) adopts it (`adopt`), and the user inserts it from that chat's Voice tab. While loading, finishing or reviewing
-    the Home button crossfades the recording animation and an orange spinner (`StateIcon`).
-    **Gear in a chat**: a pill (`ComposerPill`) can hold no second icon and has no hover, so `SessionGear` (same slot)
-    finds the host's pill button in the DOM (`PILL_SELECTOR` + `aria-label` "Start dictating", i.e. the pill's
-    `title`) and floats a gear beside it while the pointer is within 16px above / 76px right of it. Both gears are only
-    shown while idle and fade out the moment a take starts. It depends on the host's pill markup: re-check after
-    OpenCode upgrades, and change the pill's idle `title` only together with `PILL_SELECTOR`.
-    **Sounds**: `src/gui/sounds/start.wav` / `stop.wav` (generated, inlined into the build with `?inline`), played with
-    an `Audio` element inside the click or key press (browsers block audio created after an await). The start sound is
-    awaited before the microphone opens so it is not recorded; the stop sound plays after `capture.stop()`. The
-    `chime` pref (settings dialog "Start and stop sounds", default on) switches both.
+  - **Desktop** (`gui/` + `src/gui`, Rust desktop plugin API, contract 1.22; capabilities `server-rpc` and
+    `microphone`): records with the host's `Audio.StartCaptureAsync` (16 kHz mono `pcm16`, up to 600 s) and writes the
+    text into the prompt with the `Composer` service. Same layout rules as the other desktop plugins (see auto-mode's
+    OUTLINE): `entry.ts` -> `gui/init.js`, `@opencode/ui` node builders, table settings, own `gui/icons/*.svg`.
+    - **Live text is not possible here.** The host's capture returns its audio only from `StopAsync`, in one piece. So
+      the window records, then on stop sends the PCM to the server in 2 s blocks (`audio`), calls `finish`, and the
+      server's `text` events (the sentences it commits while working through the audio) and the final text go into the
+      prompt as before. While recording nothing is sent but an **empty `audio` heartbeat every 2 s**: the server drops a
+      take that is silent for 6 s (`SILENCE_LIMIT_MS`), and `services/recording.ts` ignores empty blocks. The host stops a
+      capture at 600 s; the heartbeat loop notices (`Recording()` false) and stops the take.
+    - **There is no `btoa` in the script runtime:** `src/shared/base64.ts` encodes the blocks.
+    - **Entry points:** `AddComposerPill` `voice` (Dictate -> animation + clock + click to stop; spinner icons while loading
+      or finishing; `hideIdle` pref hides it while idle), `AddPanel` `voice` (the Voice tab: recordings as an expanding
+      list, Settings button), `AddSlot` `session.header` (mic button -> the tab), `AddSlot` `titlebar.end` on the start
+      screen (Dictate button + settings gear), `AddDialog` `settings` (table), commands `record` (`/voice`, `recordKeybind`),
+      `open` (`keybind`), `settings`. `<leader>` forms are ignored (no key listener on desktop).
+    - **Prompt:** `Composer.Active()/Text()/SetText()`. Same rules as before: the take remembers the prompt's text
+      (`base`), writes `base + text`, and stops writing once the user edited the prompt (`detached`). The start screen has
+      no composer: the text goes to the clipboard (`System.CopyText`), the take is filed under `home`, and the first chat
+      not in `homeSeen` adopts it (`adopt`, via `Sessions.RoutedChanged`).
+    - **Prefs** (`Store.Value('prefs')`): `micId` (a device id from `Audio.ListInputDevicesAsync`), `hideIdle`, `chime`.
+    - **Sounds:** `gui/sounds/start.wav` / `stop.wav`, played with `Audio.PlayFileAsync('sounds/…')` (plugin-relative).
+      The start sound is awaited before the microphone opens so it is not recorded.
+    - **Host dialogs** (`Dialog.SelectAsync/ConfirmAsync`) may close the settings dialog; `over()` reopens it.
+    - **Unverified in the live app:** whether the recording SVG animates and takes the `danger` tone in the pill, the
+      pill's behaviour on a draft chat, and `Composer.SetText` cursor behaviour while the model streams text.
 - **Sidecar**: stdin = raw 16 kHz mono s16le PCM, stdout = JSON lines (`ready`, `partial`, `final`, `error`), see
   `src/shared/sidecar.ts`. Closing stdin is the stop signal: the sidecar feeds the model 2 s of silence until everything
   is flushed, then writes `final`. Engines: `sherpa` (sherpa-onnx, CPU) and `mlx` (mlx-audio, Apple GPU).
@@ -77,7 +80,7 @@ normalize with alternatives as tabs) is the `main` branch before
 ```
   client (TUI process, or desktop window)                     server process (Bun)
 ┌──────────────────────────────────────────┐   audio (RPC)   ┌───────────────────────────────────────┐
-│ microphone: sox (TUI) / getUserMedia (GUI)│ ──────────────▶ │ server/services (one take at a time)   │
+│ microphone: sox (TUI) / Audio capture (GUI)│ ──────────────▶ │ server/services (one take at a time)   │
 │  16 kHz mono s16le blocks, ~100 ms        │                 │  ├─ engine/live ─▶ python sidecar      │
 │                                          │ ◀── `text` ──── │  │    stdin PCM / stdout JSON          │
 │ prompt: composer.ts (TUI) / composer API  │   events        │  ├─ hear(): sentences ─▶ committed+tail│
@@ -98,7 +101,7 @@ that stops sending is abandoned after 6 s (`services/recording.ts` watchdog) so 
 ```
 index.ts          server entry: creates the Server, registers the RPC. No logic.
 tui.tsx           TUI entry: Plugin.define({ id, setup: setupApp })
-gui.tsx           desktop entry (built to dist/gui-experimental.cjs): Plugin.define({ ...declarations, setup: setupApp })
+gui/              desktop manifest (plugin.toml), icons, sounds and the built init.js (git-ignored)
 sidecar/          stt_sidecar.py: the Python side (no tests; exercised by hand, see Testing)
 src/rpc.ts        the RPC contract (Stt)
 src/shared/       pure code and types used by every half (also `dictation.ts`: ServerState, ModelInfo, the reply parsers;
@@ -115,9 +118,8 @@ src/server/       server only
   services/       recording (start, audio, finish, cancel, watchdog), review (live review, `hear`), install,
                   state-payload, settings (setSetting, adopt, ...), notify (status, text events)
   controllers/    rpc.ts: registers the methods and the `latest` copy
-src/gui/          desktop only: app.tsx (registrations), state.ts, recording.ts (microphone -> server -> prompt),
-                  actions.ts, capture.ts (getUserMedia), sounds.ts, theme.ts, declarations.ts, types.ts, leader.ts,
-                  icons/, sounds/, components/ (SettingsDialog, VoicePanel, HomeDictate, SessionGear)
+src/gui/          desktop only: entry.ts, app.ts (registrations), state.ts (RPC glue, prefs, clock), recording.ts (microphone
+                  -> server -> prompt), settings.ts (dialog), panel.ts (Voice tab), table.ts, theme.ts
 src/tui/          TUI only
   app.tsx         registers the slots and the keys, builds the pieces below
   state.ts        thin client of the server: per-session `ServerState`, meter level, toasts, `footerIcon`
@@ -151,7 +153,7 @@ offending import):
 - `utils` uses only Node, `shared` and itself.
 - The server half never imports `src/tui`, `tui.tsx`, `.tsx` files or UI packages.
 - Inside the server, repositories never import services or controllers, and services never import controllers.
-- The desktop half (`gui.tsx`, `src/gui`) has no Node: only `shared`, `src/rpc.ts`, itself and `@opencode/plugin/gui`.
+- The desktop half (`src/gui`) has no Node: only `shared`, itself, `@opencode/plugin` (its entry) and `@opencode/ui`.
 - The TUI half never imports `src/server`, `index.ts` or the server plugin API
   (`@opencode/plugin`, `@opencode/plugin/rpc`). `@opencode/plugin/tui` is fine.
 - `src/server/engine` has no UI or OpenCode imports and knows only itself, `shared` and `utils`.
@@ -438,11 +440,8 @@ Test audio: `say -v Samantha -o t.aiff "..."` and
 
 ## Known gaps
 
-- The session gear on a chat's pill is positioned from the host's DOM (`PILL_SELECTOR`); a pill aligned to the
-  window's right edge is not handled (the gear would land beyond it).
-- The Home button's place (`HOME_BUTTON`, centred, 170px from the bottom) is a guess: the plugin API gives no Home
-  slot or prompt position. Check it after OpenCode upgrades. Draft sessions (no session either) show it too. The
-  gui build (`dist/`, gitignored) is not type-checked by vite; it was built in a podman node:22 container.
+- The desktop window runs sox itself (`Process.Spawn`, `OutputBytes` chunks, the `process` capability) and pushes the blocks with `audio`, as the terminal does; empty `audio` heartbeats back up the watchdog, then `finish`
+  above. A host capture that streams would bring the live text back.
 - Inserting into the prompt depends on the prompt having focus and being an
   `insertText`-capable renderable. Checked by type only (no OpenTUI in the test
   setup); verify after OpenCode upgrades. When it fails the recording stays in the
@@ -471,9 +470,9 @@ Test audio: `say -v Samantha -o t.aiff "..."` and
 ## Releasing
 
 Published as `@hendrikpeter/opencode-stt` on npm (`package.json` `files` is an allowlist: entries, `src` without
-tests, `sidecar/`, `dist/`, `OUTLINE.md`). Releases are signed git tags:
+tests, `sidecar/`, `gui/`, `OUTLINE.md`). Releases are signed git tags:
 
-1. `scripts/release.sh <patch|minor|major>` (on `main`, clean, in sync): runs `bun run verify`, bumps `package.json`,
+1. `scripts/release.sh <patch|minor|major>` (on `main`, clean, in sync): runs `bun run verify`, bumps `package.json` and `gui/plugin.toml`,
    makes a GPG-signed commit and tag `vX.Y.Z`. It never pushes.
 2. `git push --atomic origin main vX.Y.Z` starts `.github/workflows/publish.yml`. Job 1 checks that the tag and its
    commit are signed by the key in the repository variables `RELEASE_GPG_FINGERPRINT` / `RELEASE_GPG_PUBLIC_KEY`, that

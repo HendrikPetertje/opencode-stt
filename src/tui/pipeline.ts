@@ -9,8 +9,8 @@ import { finishReply, installReply, type StartReply, startReply, textEvent } fro
 import { REASON } from '../shared/recording.ts';
 import { detectBackend, missingTool } from '../utils/devices.ts';
 import { logError } from '../utils/log.ts';
+import { Recorder } from '../utils/recorder.ts';
 import { type Insertion, insertIntoComposer } from './composer.ts';
-import { Recorder } from './recorder.ts';
 import { HOME_KEY, type State } from './state.ts';
 
 type Delivery = 'prompt' | 'send';

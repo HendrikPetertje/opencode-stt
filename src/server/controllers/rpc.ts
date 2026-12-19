@@ -1,5 +1,6 @@
 import { Stt } from '../../rpc.ts';
 import type { NormalizeInput } from '../../shared/protocol.ts';
+import { configFile } from '../../utils/config-file.ts';
 import { json } from '../../utils/json.ts';
 import type { Server } from '../context.ts';
 import { createDictation } from '../repositories/dictation-state.ts';
@@ -67,6 +68,7 @@ export async function registerRpc(s: Server) {
     markInserted: async (input) => json(await markInserted(dictation(), read<RecordingInput>(input))),
     fail: async (input) => json(await fail(dictation(), read<FailInput>(input))),
     adopt: async (input) => json(await adopt(dictation(), read<AdoptInput>(input))),
+    configFile: async () => json({ path: configFile() }),
   });
   shared.latest = {
     emit: (event, data) => void registration.events.emit(event, json(data)).catch(() => {}),

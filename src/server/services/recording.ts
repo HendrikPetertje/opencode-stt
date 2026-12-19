@@ -93,7 +93,8 @@ export const audio = (d: Dictation, input: AudioInput) => {
   const bytes = Buffer.from(input.pcm, 'base64');
   current.bytes += bytes.length;
   current.lastAudio = Date.now();
-  current.live.write(bytes);
+  // An empty block is a heartbeat: the desktop window sends one now and then while its recorder is silent.
+  if (bytes.length > 0) current.live.write(bytes);
   return { ok: true };
 };
 
