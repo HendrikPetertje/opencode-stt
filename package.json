@@ -1,6 +1,6 @@
 {
   "name": "@hendrikpeter/opencode-stt",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "OpenCode V2 plugin: speech-to-text dictation into the prompt, with a local Nemotron engine and an optional model review",
   "license": "MIT",
   "repository": {
